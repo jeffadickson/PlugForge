@@ -5,6 +5,7 @@
     <ResourceDictionary x:Key="Light">
       <SolidColorBrush x:Key="PfBgWindow" Color="#F3F3F3" />
       <SolidColorBrush x:Key="PfBgSurface" Color="#FFFFFF" />
+      <Color x:Key="PfBgSurfaceColor">#FFFFFF</Color>
       <SolidColorBrush x:Key="PfBgSurfaceAlt" Color="#FAFAFA" />
       <SolidColorBrush x:Key="PfBgLog" Color="#FBFBFB" />
       <SolidColorBrush x:Key="PfBorderCard" Color="#E0E0E0" />
@@ -61,6 +62,7 @@
     <ResourceDictionary x:Key="Dark">
       <SolidColorBrush x:Key="PfBgWindow" Color="#1B1B1B" />
       <SolidColorBrush x:Key="PfBgSurface" Color="#252525" />
+      <Color x:Key="PfBgSurfaceColor">#252525</Color>
       <SolidColorBrush x:Key="PfBgSurfaceAlt" Color="#2B2B2B" />
       <SolidColorBrush x:Key="PfBgLog" Color="#171717" />
       <SolidColorBrush x:Key="PfBorderCard" Color="#363636" />

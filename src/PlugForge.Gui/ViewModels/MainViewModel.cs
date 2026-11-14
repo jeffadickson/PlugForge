@@ -126,6 +126,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnIsNarrowChanged(bool value) { OnPropertyChanged(nameof(LeftPaneWidth)); OnPropertyChanged(nameof(ShowAdminBanner)); OnPropertyChanged(nameof(NotNarrow)); OnPropertyChanged(nameof(FooterNoteVisible)); }
     public bool DevicesEmpty => Devices.Count == 0;
     public string DeviceCountText => VisibleDevices.Count == Devices.Count ? Devices.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{VisibleDevices.Count} of {Devices.Count}";
+    public bool ResultVisible => ResultKind != ResultKind.None;
     public bool ResultSuccess => ResultKind == ResultKind.Success;
     public bool ResultError => ResultKind == ResultKind.Error;
     public bool ElevationOk => IsElevated;
@@ -142,12 +143,26 @@ public sealed partial class MainViewModel : ObservableObject
     public bool StatusIsError => ResultKind == ResultKind.Error;
     public bool StatusIsSuccess => ResultKind == ResultKind.Success;
     public bool StatusIsNeutral => ResultKind == ResultKind.None;
+    public bool StatusIsIdle => ResultKind == ResultKind.None && !IsBusy;
 
     [RelayCommand]
     private void ToggleLog() => IsLogOpen = !IsLogOpen;
 
     [RelayCommand]
     private void ShowLog() => IsLogOpen = true;
+
+    [RelayCommand]
+    private void DismissResult() { ResultKind = ResultKind.None; ResultMessage = ""; ResultTitle = ""; }
+
+    /// <summary>A success notice goes away by itself after a few seconds; a failure stays until dismissed.</summary>
+    private async void AutoDismissSuccess()
+    {
+        await Task.Delay(6000);
+        if (ResultKind == ResultKind.Success) DismissResult();
+    }
+
+    /// <summary>The whole log as text, for the Copy button.</summary>
+    public string LogAsText() => string.Join(Environment.NewLine, LogLines.Select(l => $"{l.Time}  {l.Message}"));
 
     [RelayCommand]
     private void ClearFilter() => FilterText = "";
@@ -162,6 +177,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     partial void OnResultKindChanged(ResultKind value)
     {
+        OnPropertyChanged(nameof(ResultVisible)); OnPropertyChanged(nameof(StatusIsIdle));
         OnPropertyChanged(nameof(ResultSuccess));
         OnPropertyChanged(nameof(ResultError));
         OnPropertyChanged(nameof(StatusIsError)); OnPropertyChanged(nameof(StatusIsSuccess)); OnPropertyChanged(nameof(StatusIsNeutral));
@@ -227,7 +243,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     partial void OnSelectedDriverChanged(DriverChoice value) { ClearResult(); NotifyState(); OnPropertyChanged(nameof(BusyLabel)); OnPropertyChanged(nameof(PackMissing)); }
-    partial void OnIsBusyChanged(bool value) => NotifyState();
+    partial void OnIsBusyChanged(bool value) { OnPropertyChanged(nameof(StatusIsIdle)); NotifyState(); }
     partial void OnListAllChanged(bool value) => AutoRefresh();
     partial void OnIgnoreHubsChanged(bool value) => AutoRefresh();
 
@@ -440,6 +456,7 @@ public sealed partial class MainViewModel : ObservableObject
 
             StatusText = result.Success ? "Driver installed successfully." : $"Installation failed: {result.Error.Describe()}";
             ResultKind = result.Success ? ResultKind.Success : ResultKind.Error;
+            if (result.Success) AutoDismissSuccess();
             ResultTitle = result.Success ? $"{SelectedDriver.Name} installed" : "Installation failed";
             ResultMessage = result.Success ? $"{device.Description} now uses {SelectedDriver.Name}." : $"{result.Error.Describe()}. {result.Message}";
             if (result.Success) _logger.Info(result.Message); else _logger.Error(result.Message);

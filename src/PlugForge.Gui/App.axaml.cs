@@ -71,10 +71,11 @@ public sealed class App : Application
             window.Opened += async (_, _) =>
             {
                 if (Options.Demo) { vm.LoadDemo(); vm.ApplyDemoState(Options.State); } else vm.RefreshCommand.Execute(null);
-                if (Options.State == "focus") window.FindControl<Button>("PrimaryAction")?.Focus(Avalonia.Input.NavigationMethod.Tab);
                 if (Options.ScreenshotPath is { } path)
                 {
-                    await Task.Delay(1200);                       // let layout, fonts and animations settle
+                    await Task.Delay(500);                        // list and card containers are realised lazily
+                    FocusForDemo(window, Options.State);
+                    await Task.Delay(900);                        // let layout, fonts and animations settle
                     Capture(window, path);
                     desktop.Shutdown();
                 }
@@ -83,6 +84,21 @@ public sealed class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
+
+    /// <summary>--state focus[-search|-card|-row|-toggle]: keyboard focus on one control, to check the focus ring.</summary>
+    private static void FocusForDemo(MainWindow window, string? state)
+    {
+        Avalonia.Input.InputElement? target = state switch
+        {
+            "focus" => window.FindControl<Button>("PrimaryAction"),
+            "focus-search" => window.FindControl<TextBox>("SearchBox"),
+            "focus-toggle" => window.FindControl<ToggleSwitch>("AdvancedSwitch"),
+            "focus-card" => window.FindControl<ListBox>("DriverCards")?.ContainerFromIndex(1) as Avalonia.Input.InputElement,
+            "focus-row" => window.FindControl<ListBox>("DeviceList")?.ContainerFromIndex(1) as Avalonia.Input.InputElement,
+            _ => null,
+        };
+        target?.Focus(Avalonia.Input.NavigationMethod.Tab);
+    }
     /// <summary>Renders the window's content to a PNG at 2x, for design review (<c>--screenshot FILE</c>).</summary>
     private static void Capture(Window window, string path)
     {

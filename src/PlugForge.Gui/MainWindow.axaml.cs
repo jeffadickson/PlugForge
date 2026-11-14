@@ -11,6 +11,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        CardScroll.ScrollChanged += (_, _) => ScrollFade.IsVisible = CardScroll.Extent.Height - CardScroll.Offset.Y - CardScroll.Viewport.Height > 2;
         // Compact density: narrower than 900 or shorter than 600 logical px.
         SizeChanged += (_, e) =>
         {
@@ -70,6 +71,13 @@ public sealed partial class MainWindow : Window
     }
 
     public Task<bool> ConfirmAsync(string title, string message) => ConfirmDialog.ShowAsync(this, title, message);
+
+    private async void OnCopyLog(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+        await clipboard.SetTextAsync(vm.LogAsText());
+        vm.StatusText = "Log copied.";
+    }
 
     private async void OnCopyId(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {

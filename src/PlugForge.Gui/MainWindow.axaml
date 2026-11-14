@@ -66,7 +66,7 @@
 
       <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
         <TextBlock Text="Advanced" Classes="caption" VerticalAlignment="Center" />
-        <ToggleSwitch IsChecked="{Binding AdvancedMode, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0"
+        <ToggleSwitch x:Name="AdvancedSwitch" IsChecked="{Binding AdvancedMode, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0"
                       AutomationProperties.Name="Advanced mode" />
       </StackPanel>
     </Grid>
@@ -131,7 +131,11 @@
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Grid.Column="0" Text="{Binding ., Converter={x:Static vm:DeviceFormat.IdLine}}" Classes="monosmall" VerticalAlignment="Center" />
                     <Border Grid.Column="1" Classes="chip" IsVisible="{Binding !IsDriverless}">
-                      <TextBlock Text="{Binding Driver}" />
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Path Classes="icon tertiary" Data="{StaticResource PfIconLockSmall}" Width="12" Height="12" Stretch="Uniform"
+                              IsVisible="{Binding ., Converter={x:Static vm:DeviceFormat.IsProtected}}" ToolTip.Tip="Protected by the guardrail policy" />
+                        <TextBlock Text="{Binding Driver}" />
+                      </StackPanel>
                     </Border>
                     <Border Grid.Column="1" Classes="chip warning" IsVisible="{Binding IsDriverless}">
                       <StackPanel Orientation="Horizontal" Spacing="4">
@@ -178,7 +182,7 @@
           <TextBlock Text="No USB devices found" Classes="subtitle" HorizontalAlignment="Center" />
           <TextBlock Text="Connect a device, or show all devices to include ones PlugForge cannot replace." Classes="caption"
                      TextWrapping="Wrap" TextAlignment="Center" />
-          <Button Content="Show all devices" HorizontalAlignment="Center" Command="{Binding ShowAllDevicesCommand}" />
+          <Button Content="Show all devices" HorizontalAlignment="Center" Command="{Binding ShowAllDevicesCommand}" IsVisible="{Binding !ListAll}" />
           <Button Content="Rescan" Classes="subtle" HorizontalAlignment="Center" Command="{Binding RefreshCommand}" />
         </StackPanel>
       </Grid>
@@ -249,7 +253,7 @@
                 <!-- driver picker -->
                 <StackPanel Spacing="8">
                   <TextBlock Text="Target driver" Classes="section" />
-                  <ListBox Classes="cards" AutoScrollToSelectedItem="False" ItemsSource="{Binding DriverChoices}" SelectedItem="{Binding SelectedDriver, Mode=TwoWay}"
+                  <ListBox x:Name="DriverCards" Classes="cards" AutoScrollToSelectedItem="False" ItemsSource="{Binding DriverChoices}" SelectedItem="{Binding SelectedDriver, Mode=TwoWay}"
                            IsEnabled="{Binding !IsBusy}" AutomationProperties.Name="Target driver">
                     <ListBox.ItemsPanel>
                       <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
@@ -302,34 +306,40 @@
               </StackPanel>
             </ScrollViewer>
 
+            <!-- fade: shown only while the card content can scroll further down -->
+            <Border x:Name="ScrollFade" Grid.Row="0" Height="20" VerticalAlignment="Bottom" IsHitTestVisible="False" IsVisible="False">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                  <GradientStop Offset="0" Color="{DynamicResource PfBgSurfaceColor}" />
+                  <GradientStop Offset="1" Color="Transparent" />
+                </LinearGradientBrush>
+              </Border.Background>
+            </Border>
+
+            <!-- result of the last install: floats above the footer instead of resizing it -->
+            <Border Grid.Row="0" VerticalAlignment="Bottom" Margin="16,0,16,12" IsVisible="{Binding ResultVisible}"
+                    Classes="banner" Classes.success="{Binding ResultSuccess}" Classes.danger="{Binding ResultError}" Padding="12,8,4,8">
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                <Path Classes="icon success" Data="{StaticResource PfIconCheckCircle}" VerticalAlignment="Top" Margin="0,2,0,0" IsVisible="{Binding ResultSuccess}" />
+                <Path Classes="icon danger" Data="{StaticResource PfIconXCircle}" VerticalAlignment="Top" Margin="0,2,0,0" IsVisible="{Binding ResultError}" />
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="{Binding ResultTitle}" Classes="subtitle successText" IsVisible="{Binding ResultSuccess}" />
+                  <TextBlock Text="{Binding ResultTitle}" Classes="subtitle dangerText" IsVisible="{Binding ResultError}" />
+                  <TextBlock Text="{Binding ResultMessage}" Classes="body successText" TextWrapping="Wrap" IsVisible="{Binding ResultSuccess}" />
+                  <TextBlock Text="{Binding ResultMessage}" Classes="body dangerText" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" IsVisible="{Binding ResultError}" />
+                </StackPanel>
+                <Button Grid.Column="2" Content="Show log" Command="{Binding ShowLogCommand}" VerticalAlignment="Center" />
+                <Button Grid.Column="3" Classes="subtle icon" Command="{Binding DismissResultCommand}" AutomationProperties.Name="Dismiss" ToolTip.Tip="Dismiss" VerticalAlignment="Center">
+                  <Path Classes="icon" Data="{StaticResource PfIconXClose}" Width="12" Height="12" Stretch="Uniform" />
+                </Button>
+              </Grid>
+            </Border>
+
             <!-- footer: result, verdict, actions -->
             <Border Grid.Row="1" Background="{DynamicResource PfBgSurfaceAlt}" BorderBrush="{DynamicResource PfBorderCard}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,8,8" Padding="24,16">
               <StackPanel Spacing="10">
 
-                <!-- result of the last install -->
-                <Border Classes="banner success" IsVisible="{Binding ResultSuccess}">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                    <Path Classes="icon success" Data="{StaticResource PfIconCheckCircle}" VerticalAlignment="Top" Margin="0,2,0,0" />
-                    <StackPanel Grid.Column="1" Spacing="2">
-                      <TextBlock Text="{Binding ResultTitle}" Classes="subtitle successText" />
-                      <TextBlock Text="{Binding ResultMessage}" Classes="body successText" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <Button Grid.Column="2" Content="Show log" Command="{Binding ShowLogCommand}" VerticalAlignment="Center" />
-                  </Grid>
-                </Border>
-                <Border Classes="banner danger" IsVisible="{Binding ResultError}">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                    <Path Classes="icon danger" Data="{StaticResource PfIconXCircle}" VerticalAlignment="Top" Margin="0,2,0,0" />
-                    <StackPanel Grid.Column="1" Spacing="2">
-                      <TextBlock Text="{Binding ResultTitle}" Classes="subtitle dangerText" />
-                      <TextBlock Text="{Binding ResultMessage}" Classes="body dangerText" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <Button Grid.Column="2" Content="Show log" Command="{Binding ShowLogCommand}" VerticalAlignment="Center" />
-                  </Grid>
-                </Border>
-
-                <!-- policy: denied is a banner, allowed is a quiet line -->
                 <Border Classes="banner danger" IsVisible="{Binding !PolicyAllowed}">
                   <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                     <Path Classes="icon danger" Data="{StaticResource PfIconShieldX}" VerticalAlignment="Top" Margin="0,2,0,0" />
@@ -354,7 +364,8 @@
                   <Button x:Name="PrimaryAction" Grid.Column="2" Classes="primary" Classes.busy="{Binding IsBusy}" Command="{Binding InstallCommand}" IsEnabled="{Binding InstallEnabled}"
                           IsVisible="{Binding !NeedsElevation}">
                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                      <Path Classes="icon onaccent" Data="{StaticResource PfIconDownload}" />
+                      <Path Classes="icon onaccent" Data="{StaticResource PfIconDownload}" IsVisible="{Binding !IsBusy}" />
+                      <Path Classes="icon onaccent spinner" Data="{StaticResource PfIconSpinner}" IsVisible="{Binding IsBusy}" RenderTransform="rotate(0deg)" />
                       <TextBlock Text="{Binding InstallButtonText}" IsVisible="{Binding !IsBusy}" />
                       <TextBlock Text="{Binding BusyLabel}" IsVisible="{Binding IsBusy}" />
                     </StackPanel>
@@ -394,7 +405,10 @@
             <TextBlock Text="{Binding LastLogLine}" Classes="monosmall" Foreground="{DynamicResource PfWarningFg}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsVisible="{Binding LastLogIsWarn}" />
             <TextBlock Text="{Binding LastLogLine}" Classes="monosmall" Foreground="{DynamicResource PfDangerFg}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsVisible="{Binding LastLogIsError}" />
           </StackPanel>
-          <Button Grid.Column="2" Classes="subtle" Content="Clear" Command="{Binding ClearLogCommand}" MinHeight="24" FontSize="12" />
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+            <Button Classes="subtle" Content="Copy" Click="OnCopyLog" MinHeight="24" FontSize="12" ToolTip.Tip="Copy the whole log" />
+            <Button Classes="subtle" Content="Clear" Command="{Binding ClearLogCommand}" MinHeight="24" FontSize="12" />
+          </StackPanel>
         </Grid>
         <Border Grid.Row="1" Height="150" IsVisible="{Binding IsLogOpen}" Background="{DynamicResource PfBgLog}"
                 BorderBrush="{DynamicResource PfBorderDivider}" BorderThickness="0,1,0,0" Padding="12,4">
@@ -420,7 +434,8 @@
     <Border Grid.Row="5" Height="28" Background="{DynamicResource PfBgWindow}" BorderBrush="{DynamicResource PfBorderDivider}" BorderThickness="0,1,0,0" Padding="16,0">
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Path Classes="icon" Data="{StaticResource PfIconInfo}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsNeutral}" />
+          <Path Classes="icon" Data="{StaticResource PfIconInfo}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsIdle}" />
+          <Path Classes="icon accent spinner" Data="{StaticResource PfIconSpinner}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding IsBusy}" RenderTransform="rotate(0deg)" />
           <Path Classes="icon success" Data="{StaticResource PfIconCheckCircle}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsSuccess}" />
           <Path Classes="icon danger" Data="{StaticResource PfIconXCircle}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsError}" />
           <TextBlock Text="{Binding StatusText}" Classes="caption" VerticalAlignment="Center" />

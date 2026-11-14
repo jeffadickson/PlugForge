@@ -339,15 +339,10 @@
       <FocusAdornerTemplate><Border BorderBrush="{DynamicResource PfFocusRing}" BorderThickness="2" CornerRadius="6" Margin="-4" /></FocusAdornerTemplate>
     </Setter>
   </Style>
-  <Style Selector="ListBoxItem:focus-visible">
-    <Setter Property="FocusAdorner">
-      <FocusAdornerTemplate><Border BorderBrush="{DynamicResource PfFocusRing}" BorderThickness="2" CornerRadius="10" Margin="-2" /></FocusAdornerTemplate>
-    </Setter>
-  </Style>
-  <Style Selector="TextBox:focus-visible">
-    <Setter Property="FocusAdorner">
-      <FocusAdornerTemplate><Border BorderBrush="{DynamicResource PfFocusRing}" BorderThickness="2" CornerRadius="6" Margin="-3" /></FocusAdornerTemplate>
-    </Setter>
+  <!-- inset focus ring for rows and cards (an outside adorner is clipped by the scroll viewers); the search field keeps its accent outline -->
+  <Style Selector="ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource PfFocusRing}" />
+    <Setter Property="BorderThickness" Value="2" />
   </Style>
   <!-- compact table rows (driver store) -->
   <Style Selector="ListBox.table > ListBoxItem">
@@ -420,5 +415,19 @@
   <Style Selector="TextBox.search:pointerover /template/ Border#PART_BorderElement, TextBox.search:focus /template/ Border#PART_BorderElement">
     <Setter Property="Background" Value="{DynamicResource PfBgSurface}" />
     <Setter Property="BorderBrush" Value="{DynamicResource PfAccent}" />
+  </Style>
+  <!-- spinner: a 270 degree arc turning once every 900 ms -->
+  <Style Selector="Path.spinner">
+    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+    <Style.Animations>
+      <Animation Duration="0:0:0.9" IterationCount="Infinite">
+        <KeyFrame Cue="0%"><Setter Property="RotateTransform.Angle" Value="0" /></KeyFrame>
+        <KeyFrame Cue="100%"><Setter Property="RotateTransform.Angle" Value="360" /></KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <!-- the focus ring on the accent button is the dark text colour: white on the sky-blue fill is only 2.7:1 -->
+  <Style Selector="Button.primary:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource PfAccentTextOn}" />
   </Style>
 </Styles>

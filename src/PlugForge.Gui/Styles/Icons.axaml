@@ -22,4 +22,6 @@
   <StreamGeometry x:Key="PfIconInfo">M8,1.75 A6.25,6.25 0 1 1 8,14.25 A6.25,6.25 0 1 1 8,1.75 Z M8,7.2 V11 M8,4.9 V5</StreamGeometry>
   <StreamGeometry x:Key="PfIconArrowRight">M2.5,8 H13 M9.5,4.5 L13,8 L9.5,11.5</StreamGeometry>
   <StreamGeometry x:Key="PfIconXClose">M3.5,3.5 L12.5,12.5 M12.5,3.5 L3.5,12.5</StreamGeometry>
+  <StreamGeometry x:Key="PfIconSpinner">M8,2 A6,6 0 1 1 2.5,5.5</StreamGeometry>
+  <StreamGeometry x:Key="PfIconLockSmall">M4.5,7 H11.5 V13 H4.5 Z M6,7 V5.2 A2,2 0 0 1 10,5.2 V7</StreamGeometry>
 </ResourceDictionary>

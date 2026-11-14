@@ -1,0 +1,51 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:PlugForge.Gui.ViewModels"
+        xmlns:core="using:PlugForge.Core"
+        x:Class="PlugForge.Gui.UsbTreeWindow"
+        x:DataType="vm:UsbTreeViewModel"
+        Title="PlugForge - USB tree"
+        Width="820" Height="600" MinWidth="520" MinHeight="360"
+        Background="{DynamicResource PfBgWindow}"
+        FontFamily="{StaticResource PfFontUi}" FontSize="14">
+
+  <Window.Styles>
+    <!-- everything expanded by default; rows are 32 px with an 20 px indent -->
+    <Style Selector="TreeViewItem">
+      <Setter Property="IsExpanded" Value="True" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Padding" Value="4,0" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="*,Auto" Margin="16">
+    <Border Grid.Row="0" Classes="card" Padding="8">
+      <Grid>
+        <TreeView ItemsSource="{Binding Roots}" Background="Transparent" IsVisible="{Binding HasNodes}">
+          <TreeView.ItemTemplate>
+            <TreeDataTemplate x:DataType="core:UsbTreeNode" ItemsSource="{Binding Children}">
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" VerticalAlignment="Center">
+                <Path Grid.Column="0" Classes="icon" Data="{StaticResource PfIconUsb}" />
+                <TextBlock Grid.Column="1" Text="{Binding Device.Description}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PfTextPrimary}" />
+                <TextBlock Grid.Column="2" Text="{Binding Device.VidPid}" Classes="monosmall" VerticalAlignment="Center" />
+                <Border Grid.Column="3" Classes="chip" IsVisible="{Binding Device.Driver, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                  <TextBlock Text="{Binding Device.Driver}" />
+                </Border>
+              </Grid>
+            </TreeDataTemplate>
+          </TreeView.ItemTemplate>
+        </TreeView>
+
+        <StackPanel IsVisible="{Binding !HasNodes}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
+          <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" />
+          <TextBlock Text="No USB devices found" Classes="subtitle" HorizontalAlignment="Center" />
+          <Button Content="Rescan" Command="{Binding RefreshCommand}" HorizontalAlignment="Center" />
+        </StackPanel>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
+      <TextBlock Text="{Binding Status}" Classes="caption" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" />
+    </Grid>
+  </Grid>
+</Window>

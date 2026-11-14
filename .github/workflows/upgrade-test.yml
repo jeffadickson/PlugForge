@@ -1,0 +1,76 @@
+# Proves the DEPLOYMENT.md lifecycle claims on a clean Windows runner: install -> status -> upgrade -> status -> rollback -> status -> uninstall.
+# Nothing here changes drivers or installs certificates; it exercises the installer scripts, `harden` and `status` only.
+#
+# PREREQUISITE - Lacquer is a PRIVATE repository: add the repository secret LACQUER_TOKEN (read access to jeffadickson/lacquer).
+name: upgrade-test
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    # Pull requests from forks get no secrets (so no LACQUER_TOKEN): skip them instead of failing at the Lacquer checkout.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: jeffadickson/lacquer
+          token: ${{ secrets.LACQUER_TOKEN }}
+          path: lacquer
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish an OLD (1.0.0) and a NEW (1.1.0) build
+        shell: pwsh
+        run: |
+          $env:LACQUER_DIR = Join-Path $PWD 'lacquer'
+          foreach ($v in '1.0.0', '1.1.0') {
+            dotnet publish src/PlugForge.Cli -c Release -r win-x64 --self-contained -p:Version=$v -o "pub/$v"
+            if ($LASTEXITCODE -ne 0) { throw "publish $v failed" }
+          }
+
+      - name: Lifecycle (install, upgrade, rollback, uninstall)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:ProgramFiles 'PlugForge\plugforge.exe'
+          function Assert-Status([string]$version) {
+            $json = & $exe status --json --expect-version $version
+            Write-Host $json
+            if ($LASTEXITCODE -ne 0) { throw "status exited $LASTEXITCODE (expected compliant at $version)" }
+            $s = $json | ConvertFrom-Json
+            if (-not $s.data.hardened) { throw 'data folder is not hardened' }
+            if (-not $s.data.auditIntact) { throw 'audit chain is not intact' }
+            if ($s.data.version -ne $version) { throw "version is $($s.data.version), expected $version" }
+          }
+
+          & .\scripts\Install-PlugForge.ps1 -SourcePath pub/1.0.0;  if ($LASTEXITCODE) { throw 'install 1.0.0 failed' }
+          Assert-Status '1.0.0.0'
+
+          & .\scripts\Install-PlugForge.ps1 -SourcePath pub/1.1.0;  if ($LASTEXITCODE) { throw 'upgrade to 1.1.0 failed' }
+          Assert-Status '1.1.0.0'
+          $entriesAfterUpgrade = (& $exe status --json | ConvertFrom-Json).data.auditEntries
+
+          & .\scripts\Install-PlugForge.ps1 -SourcePath pub/1.0.0;  if ($LASTEXITCODE) { throw 'rollback to 1.0.0 failed' }
+          Assert-Status '1.0.0.0'
+          $entriesAfterRollback = (& $exe status --json | ConvertFrom-Json).data.auditEntries
+          if ($entriesAfterRollback -lt $entriesAfterUpgrade) { throw 'the audit log lost entries across upgrade/rollback' }
+
+          # a wrong expectation must be reported as non-compliant (exit 21) with a named failure
+          & $exe status --json --expect-version 9.9.9.9 | Out-Null
+          if ($LASTEXITCODE -ne 21) { throw "expected exit 21 for a version mismatch, got $LASTEXITCODE" }
+
+          & .\scripts\Uninstall-PlugForge.ps1; if ($LASTEXITCODE) { throw 'uninstall failed' }
+          if (Test-Path $exe) { throw 'plugforge.exe is still installed after uninstall' }

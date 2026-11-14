@@ -1,0 +1,3 @@
+# embedded INF/CAT templates are compiled into the assembly: never touch their bytes or line endings
+*.in -text
+*.png binary

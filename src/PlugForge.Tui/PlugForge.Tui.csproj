@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>PlugForge.Tui</RootNamespace>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <Description>Terminal UI for PlugForge, built on Lacquer (github.com/jeffadickson/lacquer).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PlugForge.Tests" />
+    <ProjectReference Include="..\PlugForge.Core\PlugForge.Core.csproj" />
+    <!-- Lacquer is a private repo: clone it and point LACQUER_DIR at it (default E:\Source\lacquer, see Directory.Build.props). -->
+    <ProjectReference Include="$(LacquerDir)src\Lacquer\Lacquer.csproj" />
+    <ProjectReference Include="$(LacquerDir)src\Lacquer.Interactive\Lacquer.Interactive.csproj" />
+  </ItemGroup>
+
+</Project>

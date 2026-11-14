@@ -1,0 +1,437 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:PlugForge.Gui.ViewModels"
+        xmlns:core="using:PlugForge.Core"
+        x:Class="PlugForge.Gui.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="PlugForge"
+        Width="1000" Height="680" MinWidth="720" MinHeight="520"
+        Background="{DynamicResource PfBgWindow}"
+        FontFamily="{StaticResource PfFontUi}" FontSize="14">
+
+  <Window.KeyBindings>
+    <KeyBinding Gesture="F5" Command="{Binding RefreshCommand}" />
+    <KeyBinding Gesture="Ctrl+J" Command="{Binding ToggleLogCommand}" />
+    <KeyBinding Gesture="Ctrl+L" Command="{Binding FocusSearchCommand}" />
+    <KeyBinding Gesture="Ctrl+Enter" Command="{Binding InstallCommand}" />
+  </Window.KeyBindings>
+
+  <Grid RowDefinitions="Auto,2,Auto,*,Auto,Auto">
+
+    <!-- ============ Command bar (replaces the menu bar) ============ -->
+    <Grid Grid.Row="0" Height="48" Margin="8,0,4,0" ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+      <Button Grid.Column="0" Classes="subtle" Command="{Binding RefreshCommand}" ToolTip.Tip="Rescan USB devices (F5)"
+              AutomationProperties.Name="Rescan">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Path Classes="icon primary" Data="{StaticResource PfIconRefresh}" />
+          <TextBlock Text="Rescan" />
+        </StackPanel>
+      </Button>
+
+      <Button Grid.Column="1" Classes="subtle" IsEnabled="{Binding CanOperate}" AutomationProperties.Name="Device actions">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <TextBlock Text="Device" />
+          <Path Classes="icon" Data="{StaticResource PfIconChevronDown}" Width="12" Height="16" />
+        </StackPanel>
+        <Button.Flyout>
+          <MenuFlyout Placement="BottomEdgeAlignedLeft">
+            <MenuItem Header="Restore default driver..." Command="{Binding RestoreCommand}" />
+            <Separator />
+            <MenuItem Header="Enable device..." Command="{Binding EnableDeviceCommand}" />
+            <MenuItem Header="Disable device..." Command="{Binding DisableDeviceCommand}" />
+            <MenuItem Header="Restart device..." Command="{Binding RestartDeviceCommand}" />
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+
+      <Button Grid.Column="2" Classes="subtle" AutomationProperties.Name="Tools">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <TextBlock Text="Tools" />
+          <Path Classes="icon" Data="{StaticResource PfIconChevronDown}" Width="12" Height="16" />
+        </StackPanel>
+        <Button.Flyout>
+          <MenuFlyout Placement="BottomEdgeAlignedLeft">
+            <MenuItem Header="Driver store..." Command="{Binding OpenDriverStoreCommand}" />
+            <MenuItem Header="USB tree..." Command="{Binding OpenUsbTreeCommand}" />
+            <Separator />
+            <MenuItem Header="Export device list..." Command="{Binding ExportCommand}" />
+            <Separator />
+            <MenuItem Header="Load preset..." Command="{Binding LoadPresetCommand}" />
+            <MenuItem Header="Load zadig.ini..." Command="{Binding LoadIniCommand}" />
+            <Separator />
+            <MenuItem Header="Check for updates" Command="{Binding CheckUpdatesCommand}" />
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+
+      <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+        <TextBlock Text="Advanced" Classes="caption" VerticalAlignment="Center" />
+        <ToggleSwitch IsChecked="{Binding AdvancedMode, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0"
+                      AutomationProperties.Name="Advanced mode" />
+      </StackPanel>
+    </Grid>
+
+    <!-- busy bar under the command bar -->
+    <ProgressBar Grid.Row="1" IsIndeterminate="True" IsVisible="{Binding IsBusy}" Height="2" MinHeight="2"
+                 Foreground="{DynamicResource PfAccent}" Background="Transparent" />
+
+    <!-- ============ Administrator banner (the footer's primary button is the one action) ============ -->
+    <Border Grid.Row="2" Classes="banner warning" Margin="16,8,16,0" MinHeight="40" Padding="12,0,4,0" IsVisible="{Binding ShowAdminBanner}">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" VerticalAlignment="Center">
+        <Path Classes="icon warning" Data="{StaticResource PfIconShield}" />
+        <TextBlock Grid.Column="1" Classes="body warningText" TextWrapping="Wrap" VerticalAlignment="Center"
+                   Text="Installing drivers requires administrator rights. You can still browse devices and extract files." />
+        <Button Grid.Column="2" Classes="subtle icon" Command="{Binding DismissBannerCommand}" AutomationProperties.Name="Dismiss" ToolTip.Tip="Dismiss">
+          <Path Classes="icon warning" Data="{StaticResource PfIconXClose}" Width="12" Height="12" Stretch="Uniform" />
+        </Button>
+      </Grid>
+    </Border>
+
+    <!-- ============ Body ============ -->
+    <Grid Grid.Row="3" Margin="16,12,16,12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="{Binding LeftPaneWidth}" MinWidth="248" />
+        <ColumnDefinition Width="12" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+
+      <!-- Device list -->
+      <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*">
+        <Grid Grid.Row="0" Height="36" ColumnDefinitions="*,Auto" Margin="12,0,0,4">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="Devices" Classes="section" />
+            <TextBlock Text="{Binding DeviceCountText}" Classes="caption tertiary" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="subtle icon" AutomationProperties.Name="Filter devices" ToolTip.Tip="Which devices to list">
+            <Path Classes="icon" Data="{StaticResource PfIconFilter}" />
+            <Button.Flyout>
+              <Flyout Placement="BottomEdgeAlignedRight">
+                <StackPanel Spacing="10" MinWidth="260">
+                  <StackPanel Orientation="Horizontal" Spacing="10"><ToggleSwitch IsChecked="{Binding ListAll, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Show all devices" /><TextBlock Text="Show all devices" VerticalAlignment="Center" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="10"><ToggleSwitch IsChecked="{Binding IgnoreHubs, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Hide hubs and composite parents" /><TextBlock Text="Hide hubs and composite parents" VerticalAlignment="Center" /></StackPanel>
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
+        </Grid>
+
+        <ListBox x:Name="DeviceList" Grid.Row="2" Classes="devices" ItemsSource="{Binding VisibleDevices}" SelectedItem="{Binding SelectedDevice, Mode=TwoWay}"
+                 IsVisible="{Binding ShowList}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="core:UsbDevice">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" VerticalAlignment="Center" ToolTip.Tip="{Binding Description}">
+                <Border Classes="selbar" Width="3" Height="16" CornerRadius="2" Background="{DynamicResource PfAccent}"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-8,0,0,0" />
+                <Border Grid.Column="0" Classes="tile" Width="32" Height="32" VerticalAlignment="Top">
+                  <Path Classes="icon" Data="{StaticResource PfIconUsb}" HorizontalAlignment="Center" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="{Binding ., Converter={x:Static vm:DeviceFormat.ListName}}" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                             Foreground="{DynamicResource PfTextPrimary}" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Grid.Column="0" Text="{Binding ., Converter={x:Static vm:DeviceFormat.IdLine}}" Classes="monosmall" VerticalAlignment="Center" />
+                    <Border Grid.Column="1" Classes="chip" IsVisible="{Binding !IsDriverless}">
+                      <TextBlock Text="{Binding Driver}" />
+                    </Border>
+                    <Border Grid.Column="1" Classes="chip warning" IsVisible="{Binding IsDriverless}">
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Path Classes="icon warning" Data="{StaticResource PfIconAlert}" Width="12" Height="12" Stretch="Uniform" />
+                        <TextBlock Text="No driver" />
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <!-- search -->
+        <TextBox x:Name="SearchBox" Grid.Row="1" Classes="search" Margin="0,0,0,8" Text="{Binding FilterText, Mode=TwoWay}" PlaceholderText="Filter devices"
+                 IsVisible="{Binding !ShowEmpty}" AutomationProperties.Name="Filter devices" ToolTip.Tip="Filter by name, VID:PID, vendor or driver (Ctrl+L)">
+          <TextBox.KeyBindings>
+            <KeyBinding Gesture="Escape" Command="{Binding ClearFilterCommand}" />
+          </TextBox.KeyBindings>
+          <TextBox.InnerLeftContent>
+            <Path Classes="icon tertiary" Data="{StaticResource PfIconSearch}" Margin="10,0,0,0" />
+          </TextBox.InnerLeftContent>
+          <TextBox.InnerRightContent>
+            <Button Classes="subtle icon" Command="{Binding ClearFilterCommand}" AutomationProperties.Name="Clear filter" ToolTip.Tip="Clear (Esc)"
+                    IsVisible="{Binding FilterText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" MinHeight="28" Width="28">
+              <Path Classes="icon" Data="{StaticResource PfIconXClose}" Width="12" Height="12" Stretch="Uniform" />
+            </Button>
+          </TextBox.InnerRightContent>
+        </TextBox>
+
+        <!-- nothing matches the filter -->
+        <StackPanel Grid.Row="2" IsVisible="{Binding NoMatches}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" MaxWidth="240">
+          <TextBlock Text="No devices match" Classes="subtitle" HorizontalAlignment="Center" />
+          <TextBlock Text="{Binding FilterText}" Classes="monosmall" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <Button Content="Clear filter" Classes="subtle" HorizontalAlignment="Center" Command="{Binding ClearFilterCommand}" />
+        </StackPanel>
+
+        <!-- empty list -->
+        <StackPanel Grid.Row="2" IsVisible="{Binding ShowEmpty}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" MaxWidth="240">
+          <Border Classes="tile" Width="72" Height="72" CornerRadius="36" HorizontalAlignment="Center">
+            <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" />
+          </Border>
+          <TextBlock Text="No USB devices found" Classes="subtitle" HorizontalAlignment="Center" />
+          <TextBlock Text="Connect a device, or show all devices to include ones PlugForge cannot replace." Classes="caption"
+                     TextWrapping="Wrap" TextAlignment="Center" />
+          <Button Content="Show all devices" HorizontalAlignment="Center" Command="{Binding ShowAllDevicesCommand}" />
+          <Button Content="Rescan" Classes="subtle" HorizontalAlignment="Center" Command="{Binding RefreshCommand}" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Install card -->
+      <Border Grid.Column="2" Classes="card">
+        <Grid>
+          <!-- nothing selected, devices exist -->
+          <StackPanel IsVisible="{Binding ShowSelectPrompt}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10">
+            <Border Classes="tile" Width="72" Height="72" CornerRadius="36" HorizontalAlignment="Center">
+              <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" />
+            </Border>
+            <TextBlock Text="Select a device" Classes="subtitle" HorizontalAlignment="Center" />
+            <TextBlock Text="Pick a device on the left to choose a driver." Classes="caption" HorizontalAlignment="Center" />
+          </StackPanel>
+          <!-- no devices at all -->
+          <StackPanel IsVisible="{Binding ShowConnectPrompt}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" MaxWidth="320">
+            <Border Classes="tile" Width="72" Height="72" CornerRadius="36" HorizontalAlignment="Center">
+              <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" />
+            </Border>
+            <TextBlock Text="Connect a USB device to get started" Classes="subtitle" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+            <TextBlock Text="Then pick it in the list, choose a driver and install." Classes="caption" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+          </StackPanel>
+
+          <Grid IsVisible="{Binding HasSelection}" RowDefinitions="*,Auto">
+            <ScrollViewer x:Name="CardScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Margin="24,20,24,12" Spacing="16">
+
+                <!-- header -->
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+                  <Border Classes="tile" Width="56" Height="56" CornerRadius="12" VerticalAlignment="Center">
+                    <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="28" Height="28" Stretch="Uniform" HorizontalAlignment="Center" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="8">
+                    <TextBox Classes="inline" HorizontalAlignment="Left" MaxWidth="440" MinWidth="200"
+                             Text="{Binding DeviceName, Mode=TwoWay}" IsEnabled="{Binding CanOperate}"
+                             ToolTip.Tip="Display name used in the installed driver" AutomationProperties.Name="Device name">
+                      <TextBox.InnerRightContent>
+                        <Path Classes="icon tertiary" Data="{StaticResource PfIconPencil}" Margin="6,0" IsHitTestVisible="False" />
+                      </TextBox.InnerRightContent>
+                    </TextBox>
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="6" Margin="4,0,0,0">
+                      <Button Classes="chipbutton" Click="OnCopyId" ToolTip.Tip="Copy VID:PID" AutomationProperties.Name="Copy VID and PID">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Text="{Binding IdText}" Classes="mono" />
+                          <Path Classes="icon tertiary" Data="{StaticResource PfIconCopy}" Width="12" Height="12" Stretch="Uniform" />
+                        </StackPanel>
+                      </Button>
+                      <Border Classes="chip mono" IsVisible="{Binding Mi, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Text="{Binding MiText}" />
+                      </Border>
+                      <TextBlock Text="{Binding VendorName}" Classes="body" Foreground="{DynamicResource PfTextSecondary}" VerticalAlignment="Center" />
+                      <Border Classes="chip accent" IsVisible="{Binding HasWcid}"><TextBlock Text="{Binding WcidText}" /></Border>
+                      <Border Classes="chip" IsVisible="{Binding IsDisabledDevice}"><TextBlock Text="Disabled" /></Border>
+                    </WrapPanel>
+                  </StackPanel>
+                </Grid>
+
+                <!-- current driver -> target driver: one summary line -->
+                <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="6">
+                  <TextBlock Text="Current driver" Classes="caption" VerticalAlignment="Center" />
+                  <Border Classes="chip mono" IsVisible="{Binding !CurrentIsNone}"><TextBlock Text="{Binding CurrentDriver}" /></Border>
+                  <TextBlock Text="(none)" Classes="body tertiary" VerticalAlignment="Center" IsVisible="{Binding CurrentIsNone}" />
+                  <Path Classes="icon" Data="{StaticResource PfIconArrowRight}" Width="12" Height="16" />
+                  <Border Classes="chip accent"><TextBlock Text="{Binding TargetChipText}" /></Border>
+                </WrapPanel>
+
+                <!-- driver picker -->
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Target driver" Classes="section" />
+                  <ListBox Classes="cards" AutoScrollToSelectedItem="False" ItemsSource="{Binding DriverChoices}" SelectedItem="{Binding SelectedDriver, Mode=TwoWay}"
+                           IsEnabled="{Binding !IsBusy}" AutomationProperties.Name="Target driver">
+                    <ListBox.ItemsPanel>
+                      <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DriverChoice">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <StackPanel Spacing="4" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <TextBlock Text="{Binding Name}" Classes="subtitle" VerticalAlignment="Center" />
+                              <Border Classes="packwrap"><Border Classes="chip warning" IsVisible="{Binding RequiresPack}">
+                                <TextBlock Text="Pack required" />
+                              </Border></Border>
+                              <Border Classes="packshort"><Border Classes="chip warning" IsVisible="{Binding RequiresPack}"><TextBlock Text="Pack" /></Border></Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding Description}" Classes="caption cardnote" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <Path Grid.Column="1" Classes="icon accent check" Data="{StaticResource PfIconCheckCircle}" VerticalAlignment="Top" Margin="8,0,0,0" />
+                        </Grid>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                  <TextBlock Classes="caption" Text="{Binding SelectedDriverNote}" TextWrapping="Wrap" MaxLines="2" IsVisible="{Binding IsNarrow}" />
+                </StackPanel>
+
+                <!-- driver pack (required for libusb-win32 / libusbK) -->
+                <StackPanel Spacing="6" IsVisible="{Binding NeedsPack}">
+                  <TextBlock Text="Driver pack folder" Classes="section" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox Text="{Binding DriverPackDirectory, Mode=TwoWay}" PlaceholderText="Choose the folder that contains x86, amd64 and arm64"
+                             AutomationProperties.Name="Driver pack folder" />
+                    <Button Grid.Column="1" Content="Browse..." Command="{Binding BrowsePackCommand}" />
+                  </Grid>
+                  <TextBlock Classes="caption" Text="libusb0.sys or libusbK.sys, from the official release. PlugForge can import one: plugforge pack-import." TextWrapping="Wrap" />
+                </StackPanel>
+
+                <!-- advanced options -->
+                <StackPanel Spacing="8" IsVisible="{Binding AdvancedMode}">
+                  <Border Classes="card" Padding="16,8" MinHeight="48">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Use WCID driver" Classes="body" />
+                        <TextBlock Text="For devices that advertise Microsoft Compatible IDs." Classes="caption" />
+                      </StackPanel>
+                      <ToggleSwitch Grid.Column="1" IsChecked="{Binding UseWcid, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0"
+                                    AutomationProperties.Name="Use WCID driver" />
+                    </Grid>
+                  </Border>
+                </StackPanel>
+              </StackPanel>
+            </ScrollViewer>
+
+            <!-- footer: result, verdict, actions -->
+            <Border Grid.Row="1" Background="{DynamicResource PfBgSurfaceAlt}" BorderBrush="{DynamicResource PfBorderCard}" BorderThickness="0,1,0,0"
+                    CornerRadius="0,0,8,8" Padding="24,16">
+              <StackPanel Spacing="10">
+
+                <!-- result of the last install -->
+                <Border Classes="banner success" IsVisible="{Binding ResultSuccess}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Path Classes="icon success" Data="{StaticResource PfIconCheckCircle}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Text="{Binding ResultTitle}" Classes="subtitle successText" />
+                      <TextBlock Text="{Binding ResultMessage}" Classes="body successText" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="Show log" Command="{Binding ShowLogCommand}" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+                <Border Classes="banner danger" IsVisible="{Binding ResultError}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Path Classes="icon danger" Data="{StaticResource PfIconXCircle}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Text="{Binding ResultTitle}" Classes="subtitle dangerText" />
+                      <TextBlock Text="{Binding ResultMessage}" Classes="body dangerText" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="Show log" Command="{Binding ShowLogCommand}" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+
+                <!-- policy: denied is a banner, allowed is a quiet line -->
+                <Border Classes="banner danger" IsVisible="{Binding !PolicyAllowed}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <Path Classes="icon danger" Data="{StaticResource PfIconShieldX}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Text="Blocked by guardrail policy" Classes="subtitle dangerText" />
+                      <TextBlock Text="{Binding PolicyText}" Classes="body dangerText" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                  <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center" IsVisible="{Binding FooterNoteVisible}">
+                    <Path Classes="icon success" VerticalAlignment="Center" Data="{StaticResource PfIconShieldCheck}" IsVisible="{Binding !NeedsElevation}" />
+                    <Path Classes="icon warning" VerticalAlignment="Center" Data="{StaticResource PfIconShield}" IsVisible="{Binding NeedsElevation}" />
+                    <TextBlock Grid.Column="1" Text="{Binding PolicyText}" Classes="caption" TextWrapping="Wrap" MaxLines="2" VerticalAlignment="Center" IsVisible="{Binding !NeedsElevation}" ToolTip.Tip="{Binding PolicyText}" />
+                    <TextBlock Grid.Column="1" Text="{Binding ElevationHint}" Classes="caption" TextWrapping="Wrap" MaxLines="2" VerticalAlignment="Center" IsVisible="{Binding NeedsElevation}" ToolTip.Tip="{Binding ElevationHint}" />
+                  </Grid>
+
+                  <Button Grid.Column="1" Classes="footer" Content="Extract driver files..." Command="{Binding ExtractCommand}" IsVisible="{Binding AdvancedMode}" />
+
+                  <!-- one primary action: install (elevated) or relaunch (standard user) -->
+                  <Button x:Name="PrimaryAction" Grid.Column="2" Classes="primary" Classes.busy="{Binding IsBusy}" Command="{Binding InstallCommand}" IsEnabled="{Binding InstallEnabled}"
+                          IsVisible="{Binding !NeedsElevation}">
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                      <Path Classes="icon onaccent" Data="{StaticResource PfIconDownload}" />
+                      <TextBlock Text="{Binding InstallButtonText}" IsVisible="{Binding !IsBusy}" />
+                      <TextBlock Text="{Binding BusyLabel}" IsVisible="{Binding IsBusy}" />
+                    </StackPanel>
+                  </Button>
+                  <Button Grid.Column="2" Classes="primary" Command="{Binding RelaunchAsAdminCommand}" IsVisible="{Binding NeedsElevation}">
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                      <Path Classes="icon onaccent" Data="{StaticResource PfIconShield}" />
+                      <TextBlock Text="Relaunch as administrator" />
+                    </StackPanel>
+                  </Button>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- ============ Log drawer ============ -->
+    <Border Grid.Row="4" Background="{DynamicResource PfBgSurfaceAlt}" BorderBrush="{DynamicResource PfBorderDivider}" BorderThickness="0,1,0,0">
+      <Grid RowDefinitions="32,Auto">
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="4,0,8,0">
+          <ToggleButton Grid.Column="0" Classes="subtle" IsChecked="{Binding IsLogOpen, Mode=TwoWay}" Background="Transparent" BorderThickness="0"
+                        MinHeight="24" Padding="6,0" AutomationProperties.Name="Toggle log" ToolTip.Tip="Show or hide the log (Ctrl+J)">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Path Classes="icon" Data="{StaticResource PfIconChevronRight}" Width="12" Height="16">
+                <Path.RenderTransform><RotateTransform Angle="{Binding IsLogOpen, Converter={x:Static vm:LogChevron.Angle}}" /></Path.RenderTransform>
+              </Path>
+              <TextBlock Text="Log" Classes="caption" FontWeight="SemiBold" VerticalAlignment="Center" />
+              <Ellipse Width="8" Height="8" Fill="{DynamicResource PfWarningIcon}" IsVisible="{Binding UnseenProblems}" VerticalAlignment="Center" />
+            </StackPanel>
+          </ToggleButton>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="8,0" VerticalAlignment="Center" IsVisible="{Binding !IsLogOpen}">
+            <Path Classes="icon warning" Data="{StaticResource PfIconAlert}" Width="12" Height="12" Stretch="Uniform" IsVisible="{Binding LastLogIsWarn}" />
+            <Path Classes="icon danger" Data="{StaticResource PfIconXCircle}" Width="12" Height="12" Stretch="Uniform" IsVisible="{Binding LastLogIsError}" />
+            <TextBlock Text="{Binding LastLogLine}" Classes="monosmall" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsVisible="{Binding LastLogIsInfo}" />
+            <TextBlock Text="{Binding LastLogLine}" Classes="monosmall" Foreground="{DynamicResource PfWarningFg}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsVisible="{Binding LastLogIsWarn}" />
+            <TextBlock Text="{Binding LastLogLine}" Classes="monosmall" Foreground="{DynamicResource PfDangerFg}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsVisible="{Binding LastLogIsError}" />
+          </StackPanel>
+          <Button Grid.Column="2" Classes="subtle" Content="Clear" Command="{Binding ClearLogCommand}" MinHeight="24" FontSize="12" />
+        </Grid>
+        <Border Grid.Row="1" Height="150" IsVisible="{Binding IsLogOpen}" Background="{DynamicResource PfBgLog}"
+                BorderBrush="{DynamicResource PfBorderDivider}" BorderThickness="0,1,0,0" Padding="12,4">
+          <ListBox x:Name="LogList" Classes="log" ItemsSource="{Binding LogLines}" Background="Transparent" FontFamily="{StaticResource PfFontMono}" FontSize="12">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:LogEntry">
+                <Grid ColumnDefinitions="64,16,*" ColumnSpacing="4">
+                  <TextBlock Grid.Column="0" Text="{Binding Time}" Foreground="{DynamicResource PfTextTertiary}" />
+                  <Path Grid.Column="1" Classes="icon warning" Data="{StaticResource PfIconAlert}" Width="12" Height="12" Stretch="Uniform" IsVisible="{Binding IsWarn}" />
+                  <Path Grid.Column="1" Classes="icon danger" Data="{StaticResource PfIconXCircle}" Width="12" Height="12" Stretch="Uniform" IsVisible="{Binding IsError}" />
+                  <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="Wrap" Foreground="{DynamicResource PfTextPrimary}" IsVisible="{Binding IsInfo}" />
+                  <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="Wrap" Foreground="{DynamicResource PfWarningFg}" IsVisible="{Binding IsWarn}" />
+                  <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="Wrap" Foreground="{DynamicResource PfDangerFg}" IsVisible="{Binding IsError}" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
+      </Grid>
+    </Border>
+
+    <!-- ============ Status bar ============ -->
+    <Border Grid.Row="5" Height="28" Background="{DynamicResource PfBgWindow}" BorderBrush="{DynamicResource PfBorderDivider}" BorderThickness="0,1,0,0" Padding="16,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Path Classes="icon" Data="{StaticResource PfIconInfo}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsNeutral}" />
+          <Path Classes="icon success" Data="{StaticResource PfIconCheckCircle}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsSuccess}" />
+          <Path Classes="icon danger" Data="{StaticResource PfIconXCircle}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding StatusIsError}" />
+          <TextBlock Text="{Binding StatusText}" Classes="caption" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Path Classes="icon success" Data="{StaticResource PfIconShieldCheck}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding ElevationOk}" />
+          <Path Classes="icon warning" Data="{StaticResource PfIconShield}" Width="14" Height="14" Stretch="Uniform" IsVisible="{Binding NeedsElevation}" />
+          <TextBlock Text="Administrator" Classes="caption" VerticalAlignment="Center" IsVisible="{Binding ElevationOk}" />
+          <TextBlock Text="Standard user: admin needed to install" Classes="caption warningText" VerticalAlignment="Center" IsVisible="{Binding NeedsElevation}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

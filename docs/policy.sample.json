@@ -1,0 +1,63 @@
+// PlugForge guardrail policy. Save as %ProgramData%\PlugForge\policy.json (then run `plugforge harden --yes` so only administrators
+// can edit it), or pass it with --policy / PLUGFORGE_POLICY for a single run. // comments and trailing commas are allowed.
+// The values below are the built-in defaults except where a comment says otherwise. Property names are case-insensitive.
+// An invalid file makes PlugForge refuse to run (fail closed); an elevated process ignores a file that non-administrators can edit.
+{
+  // true = every system change is refused; list / tree / export / drivers / policy / dry runs still work.
+  "readOnly": false,
+
+  // Windows services whose devices can never have their driver replaced, restored, disabled or restarted
+  // (lock-out / data-loss risk). Setting this REPLACES the built-in list, so keep the entries you still want.
+  "protectedServices": [
+    "HidUsb", "kbdhid", "mouhid", "hidclass",
+    "usbhub", "usbhub3", "USB3HUB", "usbccgp", "usbxhci", "usbehci", "usbuhci", "usbohci",
+    "USBSTOR", "UASPStor", "disk", "storahci", "stornvme",
+    "BthUsb", "BTHPORT"
+  ],
+
+  // Drivers that may be installed: winusb, libusb0, libusbk, cdc. Empty = all of those (the `user` driver type is then refused).
+  "allowedDrivers": [],
+
+  // "VVVV:PPPP" or "VVVV:*" (whole vendor) entries that must never be touched.
+  "blockedDevices": [],
+
+  // If non-empty, ONLY these devices may be changed (same syntax). Example: ["1209:0001", "0403:*"]
+  "allowedDevices": [],
+
+  // Create a self-signed certificate, trust it machine-wide (Root + Trusted Publisher) and sign the catalog.
+  // false = installs must use --no-sign / noSign (WinUSB then needs a Windows that accepts unsigned INFs, or a pre-signed package).
+  "allowSelfSigning": true,
+
+  // Allow `trust-cert` (import an arbitrary certificate as a trusted publisher). Humans only: agents can never run it.
+  "allowTrustCertificate": false,
+
+  // Allow libusb0 / libusbK driver packs and custom driver files (--driver-pack).
+  "allowDriverPacks": true,
+
+  // Allow an external INF template (--external). A hostile INF would run with the machine-trusted certificate: keep false.
+  "allowExternalInf": false,
+
+  // Allow enable / disable / restart of devices.
+  "allowDeviceControl": true,
+
+  // Allow remove-device (uninstalling a device node).
+  "allowDeviceRemoval": false,
+
+  // Allow deleting driver packages from the driver store (driver-remove, and restore-default which removes ours).
+  "allowDriverPackageRemoval": true,
+
+  // false = only packages PlugForge/libwdi generated may be removed; true also permits vendor packages (dangerous).
+  "allowRemoveAnyDriverPackage": false,
+
+  // Allow check-updates (one anonymous request to api.github.com, no user data).
+  "allowNetwork": true,
+
+  // A driver pack's install-filter.exe runs elevated: it runs only if its SHA-256 is in pinnedPackHashes (or this is true).
+  "allowUnpinnedPackExecutables": false,
+
+  // MCP: only run system-changing tool calls the human approved in the client (elicitation); clients without a prompt get previews only.
+  "mcpRequireApproval": true,
+
+  // System-changing commands allowed in one JSON batch (limits what an agent can do per request).
+  "maxMutationsPerBatch": 1
+}

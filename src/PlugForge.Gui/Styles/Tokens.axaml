@@ -1,0 +1,121 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Design tokens (see ui-design/spec-v1.md section 4). Brushes only; controls never hard-code colours. -->
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="PfBgWindow" Color="#F3F3F3" />
+      <SolidColorBrush x:Key="PfBgSurface" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="PfBgSurfaceAlt" Color="#FAFAFA" />
+      <SolidColorBrush x:Key="PfBgLog" Color="#FBFBFB" />
+      <SolidColorBrush x:Key="PfBorderCard" Color="#E0E0E0" />
+      <SolidColorBrush x:Key="PfBorderDivider" Color="#E6E6E6" />
+      <SolidColorBrush x:Key="PfBorderControl" Color="#8A8A8A" />
+      <SolidColorBrush x:Key="PfOverlayHover" Color="#0F000000" />
+      <SolidColorBrush x:Key="PfOverlayPressed" Color="#1A000000" />
+      <SolidColorBrush x:Key="PfTextPrimary" Color="#1A1A1A" />
+      <SolidColorBrush x:Key="PfTextSecondary" Color="#5A5A5A" />
+      <SolidColorBrush x:Key="PfTextTertiary" Color="#6B6B6B" />
+      <SolidColorBrush x:Key="PfTextDisabled" Color="#A0A0A0" />
+      <SolidColorBrush x:Key="PfTextPlaceholder" Color="#707070" />
+      <SolidColorBrush x:Key="PfAccent" Color="#0F6CBD" />
+      <SolidColorBrush x:Key="PfAccentHover" Color="#115EA3" />
+      <SolidColorBrush x:Key="PfAccentPressed" Color="#0F548C" />
+      <SolidColorBrush x:Key="PfAccentTextOn" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="PfAccentSubtle" Color="#E3EEF9" />
+      <SolidColorBrush x:Key="PfAccentSubtleHover" Color="#D6E7F6" />
+      <SolidColorBrush x:Key="PfBtnFill" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="PfBtnHover" Color="#F5F5F5" />
+      <SolidColorBrush x:Key="PfBtnPressed" Color="#EBEBEB" />
+      <SolidColorBrush x:Key="PfBtnBorder" Color="#D1D1D1" />
+      <SolidColorBrush x:Key="PfBtnDisabledFill" Color="#E8E8E8" />
+      <SolidColorBrush x:Key="PfSuccessFg" Color="#0B6A0B" />
+      <SolidColorBrush x:Key="PfSuccessIcon" Color="#107C10" />
+      <SolidColorBrush x:Key="PfSuccessBg" Color="#DFF6DD" />
+      <SolidColorBrush x:Key="PfSuccessBorder" Color="#B9E3B5" />
+      <SolidColorBrush x:Key="PfWarningFg" Color="#7A4A00" />
+      <SolidColorBrush x:Key="PfWarningIcon" Color="#9D5D00" />
+      <SolidColorBrush x:Key="PfWarningBg" Color="#FFF4CE" />
+      <SolidColorBrush x:Key="PfWarningBorder" Color="#F0D98A" />
+      <SolidColorBrush x:Key="PfDangerFg" Color="#A4262C" />
+      <SolidColorBrush x:Key="PfDangerIcon" Color="#C42B1C" />
+      <SolidColorBrush x:Key="PfDangerBg" Color="#FDE7E9" />
+      <SolidColorBrush x:Key="PfDangerBorder" Color="#F3B6BB" />
+      <SolidColorBrush x:Key="PfChipNeutralBg" Color="#E6E6E6" />
+      <SolidColorBrush x:Key="PfChipNeutralFg" Color="#3B3B3B" />
+      <SolidColorBrush x:Key="PfChipAccentBg" Color="#DCEBF8" />
+      <SolidColorBrush x:Key="PfChipAccentFg" Color="#0B5A9E" />
+      <SolidColorBrush x:Key="PfChipNeutralBorder" Color="#D9D9D9" />
+      <SolidColorBrush x:Key="PfChipAccentBorder" Color="#B9D6F0" />
+      <SolidColorBrush x:Key="PfBorderCardStrong" Color="#CFCFCF" />
+      <SolidColorBrush x:Key="PfBorderCardStrongHover" Color="#B0B0B0" />
+      <SolidColorBrush x:Key="PfFocusRing" Color="#1A1A1A" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#0F6CBD" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#115EA3" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#0F548C" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
+      <BoxShadows x:Key="PfShadowCard">0 1 2 0 #12000000</BoxShadows>
+    </ResourceDictionary>
+
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="PfBgWindow" Color="#1B1B1B" />
+      <SolidColorBrush x:Key="PfBgSurface" Color="#252525" />
+      <SolidColorBrush x:Key="PfBgSurfaceAlt" Color="#2B2B2B" />
+      <SolidColorBrush x:Key="PfBgLog" Color="#171717" />
+      <SolidColorBrush x:Key="PfBorderCard" Color="#363636" />
+      <SolidColorBrush x:Key="PfBorderDivider" Color="#303030" />
+      <SolidColorBrush x:Key="PfBorderControl" Color="#858585" />
+      <SolidColorBrush x:Key="PfOverlayHover" Color="#14FFFFFF" />
+      <SolidColorBrush x:Key="PfOverlayPressed" Color="#0DFFFFFF" />
+      <SolidColorBrush x:Key="PfTextPrimary" Color="#F5F5F5" />
+      <SolidColorBrush x:Key="PfTextSecondary" Color="#B5B5B5" />
+      <SolidColorBrush x:Key="PfTextTertiary" Color="#9C9C9C" />
+      <SolidColorBrush x:Key="PfTextDisabled" Color="#6A6A6A" />
+      <SolidColorBrush x:Key="PfTextPlaceholder" Color="#9A9A9A" />
+      <SolidColorBrush x:Key="PfAccent" Color="#4DA3F0" />
+      <SolidColorBrush x:Key="PfAccentHover" Color="#6BB3F3" />
+      <SolidColorBrush x:Key="PfAccentPressed" Color="#3A8FDD" />
+      <SolidColorBrush x:Key="PfAccentTextOn" Color="#0B0B0B" />
+      <SolidColorBrush x:Key="PfAccentSubtle" Color="#2A4158" />
+      <SolidColorBrush x:Key="PfAccentSubtleHover" Color="#30496A" />
+      <SolidColorBrush x:Key="PfBtnFill" Color="#323232" />
+      <SolidColorBrush x:Key="PfBtnHover" Color="#3A3A3A" />
+      <SolidColorBrush x:Key="PfBtnPressed" Color="#2C2C2C" />
+      <SolidColorBrush x:Key="PfBtnBorder" Color="#454545" />
+      <SolidColorBrush x:Key="PfBtnDisabledFill" Color="#343434" />
+      <SolidColorBrush x:Key="PfSuccessFg" Color="#6CCB5F" />
+      <SolidColorBrush x:Key="PfSuccessIcon" Color="#6CCB5F" />
+      <SolidColorBrush x:Key="PfSuccessBg" Color="#1B3320" />
+      <SolidColorBrush x:Key="PfSuccessBorder" Color="#2D5A33" />
+      <SolidColorBrush x:Key="PfWarningFg" Color="#FCD35A" />
+      <SolidColorBrush x:Key="PfWarningIcon" Color="#FCD35A" />
+      <SolidColorBrush x:Key="PfWarningBg" Color="#3A2F10" />
+      <SolidColorBrush x:Key="PfWarningBorder" Color="#6B5420" />
+      <SolidColorBrush x:Key="PfDangerFg" Color="#FF99A4" />
+      <SolidColorBrush x:Key="PfDangerIcon" Color="#FF99A4" />
+      <SolidColorBrush x:Key="PfDangerBg" Color="#442726" />
+      <SolidColorBrush x:Key="PfDangerBorder" Color="#7A3A3F" />
+      <SolidColorBrush x:Key="PfChipNeutralBg" Color="#333333" />
+      <SolidColorBrush x:Key="PfChipNeutralFg" Color="#D8D8D8" />
+      <SolidColorBrush x:Key="PfChipAccentBg" Color="#23405E" />
+      <SolidColorBrush x:Key="PfChipAccentFg" Color="#8CC4F7" />
+      <SolidColorBrush x:Key="PfChipNeutralBorder" Color="#444444" />
+      <SolidColorBrush x:Key="PfChipAccentBorder" Color="#35597D" />
+      <SolidColorBrush x:Key="PfBorderCardStrong" Color="#4A4A4A" />
+      <SolidColorBrush x:Key="PfBorderCardStrongHover" Color="#6A6A6A" />
+      <SolidColorBrush x:Key="PfFocusRing" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#4DA3F0" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6BB3F3" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#3A8FDD" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#0B0B0B" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#0B0B0B" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#0B0B0B" />
+      <BoxShadows x:Key="PfShadowCard">0 0 0 0 #00000000</BoxShadows>
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+
+  <FontFamily x:Key="PfFontUi">Segoe UI Variable Text,Segoe UI,sans-serif</FontFamily>
+  <FontFamily x:Key="PfFontTitle">Segoe UI Variable Display,Segoe UI Variable Text,Segoe UI</FontFamily>
+  <FontFamily x:Key="PfFontMono">Cascadia Mono,Consolas,monospace</FontFamily>
+</ResourceDictionary>

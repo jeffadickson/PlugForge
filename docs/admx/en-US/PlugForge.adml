@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources revision="1.1" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>PlugForge</displayName><description>Group Policy settings for PlugForge (USB driver installer).</description>
+  <resources><stringTable>
+    <string id="PlugForge">PlugForge</string>
+    <string id="GuardrailPolicy">Guardrail policy (JSON, all settings)</string>
+    <string id="GuardrailPolicy_Help">Sets the whole guardrail policy as JSON (see docs\policy.sample.json). Individual settings below override the matching JSON fields. When any PlugForge machine policy is configured it is authoritative: local policy files, PLUGFORGE_POLICY and --policy are ignored. If the JSON is invalid, or the registry key is writable by non-administrators, PlugForge refuses every change.</string>
+    <string id="ReadOnly">Read-only mode</string>
+    <string id="ReadOnly_Help">Refuse every system change; only list, vendor, info, tree, drivers, export, status and previews run.</string>
+    <string id="AllowSelfSigning">Allow self-signed catalogs</string>
+    <string id="AllowSelfSigning_Help">Allow creating a self-signed certificate and trusting it machine-wide (Root and Trusted Publisher) for generated driver catalogs. Disable to require pre-signed catalogs.</string>
+    <string id="AllowTrustCertificate">Allow trust-cert</string>
+    <string id="AllowTrustCertificate_Help">Allow importing an arbitrary certificate as a trusted publisher.</string>
+    <string id="AllowDriverPacks">Allow driver packs</string>
+    <string id="AllowDriverPacks_Help">Allow user-supplied libusb-win32 / libusbK binaries.</string>
+    <string id="AllowExternalInf">Allow external INF templates</string>
+    <string id="AllowExternalInf_Help">Allow a caller-supplied INF template (a hostile INF would run under the machine-trusted certificate).</string>
+    <string id="AllowDeviceControl">Allow enable/disable/restart</string>
+    <string id="AllowDeviceControl_Help">Allow enabling, disabling and restarting devices.</string>
+    <string id="AllowDeviceRemoval">Allow device removal</string>
+    <string id="AllowDeviceRemoval_Help">Allow removing (uninstalling) device nodes.</string>
+    <string id="AllowDriverPackageRemoval">Allow driver package removal</string>
+    <string id="AllowDriverPackageRemoval_Help">Allow deleting driver-store packages (driver-remove, restore).</string>
+    <string id="AllowRemoveAnyDriverPackage">Allow removing any driver package</string>
+    <string id="AllowRemoveAnyDriverPackage_Help">Allow removing packages that PlugForge/libwdi did not generate. Default: only PlugForge/libwdi packages.</string>
+    <string id="AllowNetwork">Allow update check</string>
+    <string id="AllowNetwork_Help">Allow the update check (one anonymous request to api.github.com).</string>
+    <string id="McpRequireApproval">MCP: require human approval</string>
+    <string id="McpRequireApproval_Help">Execute a system-changing MCP tool call only after the user approves it in the MCP client (elicitation). Clients that cannot show the prompt only get previews. Not configured = required whenever the server runs elevated or the runner is installed.</string>
+    <string id="AllowUnpinnedPackExecutables">Allow unpinned pack executables</string>
+    <string id="AllowUnpinnedPackExecutables_Help">Allow running install-filter.exe from a driver pack even when its SHA-256 is not listed in pinnedPackHashes (it runs elevated). Default: only pinned executables run.</string>
+    <string id="MaxMutationsPerBatch">Max changes per JSON batch</string>
+    <string id="MaxMutationsPerBatch_Help">Maximum number of system-changing commands in one JSON batch (default 1).</string>
+    <string id="CertificateValidityDays">Signing certificate lifetime (days)</string>
+    <string id="CertificateValidityDays_Help">Lifetime of the self-signed signing certificate in days (default 1825).</string>
+    <string id="AllowedDrivers">Allowed drivers</string>
+    <string id="AllowedDrivers_Help">Semicolon-separated drivers that may be installed (winusb;libusb0;libusbk;cdc). Empty = all.</string>
+    <string id="BlockedDevices">Blocked devices</string>
+    <string id="BlockedDevices_Help">Semicolon-separated VVVV:PPPP (or VVVV:*) devices that must never be changed.</string>
+    <string id="AllowedDevices">Allowed devices (allow-list)</string>
+    <string id="AllowedDevices_Help">Semicolon-separated VVVV:PPPP (or VVVV:*) devices; when set, ONLY these may be changed.</string>
+    <string id="PinnedPackHashes">Pinned driver-pack hashes</string>
+    <string id="PinnedPackHashes_Help">Semicolon-separated SHA-256 hashes; when set every libusb0/libusbK binary must match one of them.</string>
+    <string id="AllowedOutputRoots">Allowed output folders</string>
+    <string id="AllowedOutputRoots_Help">Semicolon-separated folders under which driver packages may be written (recommended for the SYSTEM runner).</string>
+    <string id="ProtectedServices">Protected drivers</string>
+    <string id="ProtectedServices_Help">Semicolon-separated Windows services whose devices must never be re-driven. Replaces the built-in list when set.</string>
+  </stringTable><presentationTable>
+    <presentation id="GuardrailPolicy"><textBox refId="PolicyJson"><label>Policy JSON</label></textBox></presentation>
+    <presentation id="MaxMutationsPerBatch"><decimalTextBox refId="MaxMutationsPerBatch" defaultValue="1">Max changes per JSON batch</decimalTextBox></presentation>
+    <presentation id="CertificateValidityDays"><decimalTextBox refId="CertificateValidityDays" defaultValue="1825">Signing certificate lifetime (days)</decimalTextBox></presentation>
+    <presentation id="AllowedDrivers"><textBox refId="AllowedDrivers"><label>Allowed drivers</label></textBox></presentation>
+    <presentation id="BlockedDevices"><textBox refId="BlockedDevices"><label>Blocked devices</label></textBox></presentation>
+    <presentation id="AllowedDevices"><textBox refId="AllowedDevices"><label>Allowed devices (allow-list)</label></textBox></presentation>
+    <presentation id="PinnedPackHashes"><textBox refId="PinnedPackHashes"><label>Pinned driver-pack hashes</label></textBox></presentation>
+    <presentation id="AllowedOutputRoots"><textBox refId="AllowedOutputRoots"><label>Allowed output folders</label></textBox></presentation>
+    <presentation id="ProtectedServices"><textBox refId="ProtectedServices"><label>Protected drivers</label></textBox></presentation>
+  </presentationTable></resources>
+</policyDefinitionResources>

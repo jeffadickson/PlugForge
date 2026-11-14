@@ -1,0 +1,176 @@
+# Release workflow: on a version tag (v1.2.3) build, test, publish a self-contained win-x64 CLI, zip it with a SHA-256 file and
+# attach both to a GitHub release.
+#
+# PREREQUISITE - Lacquer is a PRIVATE repository (jeffadickson/lacquer) that PlugForge.Tui, and therefore the CLI, depends on.
+# Create a fine-grained personal access token with read access to that repository and store it as the repository secret
+# LACQUER_TOKEN. Without it the checkout of Lacquer below fails and so does the build.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    steps:
+      - name: Check out PlugForge
+        uses: actions/checkout@v4
+
+      - name: Check out Lacquer (private repository)
+        uses: actions/checkout@v4
+        with:
+          repository: jeffadickson/lacquer
+          token: ${{ secrets.LACQUER_TOKEN }}
+          path: lacquer
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Work out the version from the tag
+        id: version
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          if ($v -notmatch '^\d+\.\d+\.\d+([-+].*)?$') { throw "Tag '${{ github.ref_name }}' is not a version like v1.2.3" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:LACQUER_DIR = Join-Path $PWD 'lacquer'
+          dotnet build PlugForge.slnx -c Release -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $env:LACQUER_DIR = Join-Path $PWD 'lacquer'
+          dotnet test tests/PlugForge.Tests -c Release --no-build
+
+      # The ARM64 build is native (a x64 process on ARM64 cannot install drivers, see the README).
+      - name: Publish the CLI (self-contained, win-x64 and win-arm64)
+        shell: pwsh
+        run: |
+          $env:LACQUER_DIR = Join-Path $PWD 'lacquer'
+          foreach ($rid in 'win-x64', 'win-arm64') {
+            dotnet publish src/PlugForge.Cli -c Release -r $rid --self-contained -p:Version=${{ steps.version.outputs.version }} -o "publish/$rid"
+            if ($LASTEXITCODE -ne 0) { throw "publish $rid failed" }
+            Copy-Item LICENSE, README.md "publish/$rid" -Force
+            Copy-Item docs, scripts -Destination "publish/$rid" -Recurse -Force
+          }
+
+      # Optional Authenticode signing: add the repository secrets SIGNING_CERT_PFX_BASE64 (a code-signing .pfx, base64) and
+      # SIGNING_CERT_PASSWORD. Without them the release is still built but UNSIGNED (the README and DEPLOYMENT.md say so).
+      - name: Sign binaries and scripts (if a signing certificate is configured)
+        id: sign
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          if (-not $env:PFX_B64) {
+            if ('${{ vars.REQUIRE_SIGNING }}' -eq 'true') { throw 'REQUIRE_SIGNING is true but no signing certificate is configured' }
+            "signed=false" >> $env:GITHUB_OUTPUT; Write-Host 'No signing certificate configured - publishing unsigned'; exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force)
+          Remove-Item $pfx -Force
+          Get-ChildItem publish -Recurse -Include *.exe, *.dll, *.ps1 | Where-Object {
+              $_.Extension -ne '.dll' -or (Get-AuthenticodeSignature $_).Status -eq 'NotSigned'   # leave Microsoft-signed runtime DLLs alone
+          } | ForEach-Object {
+              $r = Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+              if ($r.Status -ne 'Valid') { throw "Signing $($_.Name) failed: $($r.StatusMessage)" }
+          }
+          "signed=true" >> $env:GITHUB_OUTPUT
+
+      - name: Manifest, zip and hash
+        id: pack
+        shell: pwsh
+        run: |
+          $assets = @()
+          foreach ($rid in 'win-x64', 'win-arm64') {
+            $suffix = if ('${{ steps.sign.outputs.signed }}' -eq 'true') { '' } else { '-UNSIGNED' }   # an unsigned build can never be mistaken for a signed one
+            $name = "PlugForge-${{ steps.version.outputs.version }}-$rid$suffix"
+            $root = (Resolve-Path "publish/$rid").Path
+            # SHA256SUMS.txt inside the package: scripts\Install-PlugForge.ps1 -ManifestPath verifies every file against it.
+            Get-ChildItem $root -Recurse -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+              '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.FullName.Substring($root.Length + 1)
+            } | Set-Content -Encoding ascii (Join-Path $root 'SHA256SUMS.txt')
+            Compress-Archive -Path "$root\*" -DestinationPath "$name.zip"
+            $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name.zip" | Set-Content -Encoding ascii "$name.zip.sha256"
+            $assets += "$name.zip", "$name.zip.sha256"
+          }
+          "assets=$($assets -join ',')" >> $env:GITHUB_OUTPUT
+
+      # A real, filled-in winget manifest for this release (x64 + arm64 zips and their hashes): submit it with `wingetcreate submit`
+      # or a PR to microsoft/winget-pkgs. docs/winget/PlugForge.yaml remains the annotated template.
+      - name: Generate the winget manifest for this release
+        id: winget
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $repo = '${{ github.repository }}'
+          $owner = $repo.Split('/')[0]
+          $base = "https://github.com/$repo/releases/download/${{ github.ref_name }}"
+          $suffix = if ('${{ steps.sign.outputs.signed }}' -eq 'true') { '' } else { '-UNSIGNED' }
+          $x64 = (Get-Content "PlugForge-$v-win-x64$suffix.zip.sha256" -Raw).Split(' ')[0].ToUpperInvariant()
+          $arm = (Get-Content "PlugForge-$v-win-arm64$suffix.zip.sha256" -Raw).Split(' ')[0].ToUpperInvariant()
+          @"
+          PackageIdentifier: $owner.PlugForge
+          PackageVersion: $v
+          PackageLocale: en-US
+          Publisher: $owner
+          PublisherUrl: https://github.com/$owner
+          PackageName: PlugForge
+          PackageUrl: https://github.com/$repo
+          License: GPL-3.0-or-later
+          LicenseUrl: https://github.com/$repo/blob/main/LICENSE
+          ShortDescription: USB driver installer (WinUSB, libusbK, libusb-win32, USB serial) - a .NET port of Zadig/libwdi with CLI, JSON and MCP interfaces.
+          Moniker: plugforge
+          Installers:
+          - Architecture: x64
+            InstallerType: zip
+            NestedInstallerType: portable
+            NestedInstallerFiles:
+            - RelativeFilePath: plugforge.exe
+              PortableCommandAlias: plugforge
+            InstallerUrl: $base/PlugForge-$v-win-x64$suffix.zip
+            InstallerSha256: $x64
+          - Architecture: arm64
+            InstallerType: zip
+            NestedInstallerType: portable
+            NestedInstallerFiles:
+            - RelativeFilePath: plugforge.exe
+              PortableCommandAlias: plugforge
+            InstallerUrl: $base/PlugForge-$v-win-arm64$suffix.zip
+            InstallerSha256: $arm
+          ManifestType: singleton
+          ManifestVersion: 1.6.0
+          "@ -replace '(?m)^          ', '' | Set-Content -Encoding utf8 PlugForge.winget.yaml
+          "asset=PlugForge.winget.yaml" >> $env:GITHUB_OUTPUT
+
+      - name: Smoke test the published x64 CLI (read-only)
+        shell: pwsh
+        run: |
+          .\publish\win-x64\plugforge.exe info
+          .\publish\win-x64\plugforge.exe exit-codes | Out-Null
+
+      - name: Create the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = '${{ steps.pack.outputs.assets }}'.Split(',') + '${{ steps.winget.outputs.asset }}'
+          $notes = if ('${{ steps.sign.outputs.signed }}' -eq 'true') { 'Binaries and scripts are Authenticode-signed.' } else { 'NOTE: this build is not Authenticode-signed. Verify the SHA-256 files.' }
+          gh release create "${{ github.ref_name }}" @assets --title "PlugForge ${{ steps.version.outputs.version }}" --generate-notes --notes "$notes"

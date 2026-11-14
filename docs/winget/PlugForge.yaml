@@ -1,0 +1,43 @@
+# ============================================================================================================================
+# TEMPLATE - NOT A SUBMITTABLE MANIFEST.
+# Replace every <PLACEHOLDER>, set PackageVersion / the URL / InstallerSha256 from a real GitHub release
+# (the release workflow in .github/workflows/release.yml writes PlugForge-<version>-win-x64.zip and its .sha256), then validate:
+#     winget validate --manifest .\docs\winget
+# and submit with `wingetcreate submit` (or a PR to microsoft/winget-pkgs). Singleton manifest schema 1.6.
+#
+# Machine-wide install is what you want for the no-UAC runner (the program must live in an administrator-only folder):
+#     winget install <PackageIdentifier> --scope machine      (from an elevated prompt)
+# A per-user (default) portable install is user-writable; `plugforge elevated setup` then copies the app to Program Files itself.
+# ============================================================================================================================
+PackageIdentifier: <Publisher>.PlugForge
+PackageVersion: <0.0.0>
+PackageLocale: en-US
+Publisher: <Publisher name>
+PublisherUrl: https://github.com/<owner>
+PackageName: PlugForge
+PackageUrl: https://github.com/<owner>/PlugForge
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/<owner>/PlugForge/blob/main/LICENSE
+ShortDescription: USB driver installer (WinUSB, libusbK, libusb-win32, USB serial) - a .NET port of Zadig/libwdi with CLI, JSON and MCP interfaces.
+Description: >-
+  PlugForge installs, replaces, reinstalls and restores USB drivers, lists driver-store packages and USB topology, and exposes
+  every function as a command line, JSON commands and an MCP server. System changes are checked against a guardrail policy and
+  recorded in a tamper-evident audit log.
+Moniker: plugforge
+Tags:
+- usb
+- driver
+- winusb
+- libusb
+- zadig
+Installers:
+- Architecture: x64
+  InstallerType: zip
+  NestedInstallerType: portable
+  NestedInstallerFiles:
+  - RelativeFilePath: plugforge.exe
+    PortableCommandAlias: plugforge
+  InstallerUrl: https://github.com/<owner>/PlugForge/releases/download/v<0.0.0>/PlugForge-<0.0.0>-win-x64.zip
+  InstallerSha256: <SHA256 OF THE ZIP, 64 hex characters>
+ManifestType: singleton
+ManifestVersion: 1.6.0

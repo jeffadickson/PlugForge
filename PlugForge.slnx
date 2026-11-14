@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PlugForge.Core/PlugForge.Core.csproj" />
+    <Project Path="src/PlugForge.Mcp/PlugForge.Mcp.csproj" />
+    <Project Path="src/PlugForge.Tui/PlugForge.Tui.csproj" />
+    <Project Path="src/PlugForge.Cli/PlugForge.Cli.csproj" />
+    <Project Path="src/PlugForge.Gui/PlugForge.Gui.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PlugForge.Tests/PlugForge.Tests.csproj" />
+  </Folder>
+</Solution>

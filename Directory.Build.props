@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Build output location. The source drive can run low on space; set PLUGFORGE_ARTIFACTS (e.g. E:\Artifacts\PlugForge)
+    to put every project's bin/obj/publish output there (SDK "artifacts output" layout) instead of next to the sources.
+  -->
+  <PropertyGroup Condition="'$(PLUGFORGE_ARTIFACTS)' != ''">
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>$(PLUGFORGE_ARTIFACTS)</ArtifactsPath>
+  </PropertyGroup>
+
+  <!-- Location of the Lacquer checkout used by PlugForge.Tui (git clone https://github.com/jeffadickson/lacquer). -->
+  <PropertyGroup>
+    <LacquerDir Condition="'$(LACQUER_DIR)' != ''">$(LACQUER_DIR)</LacquerDir>
+    <LacquerDir Condition="'$(LacquerDir)' == ''">E:\Source\lacquer</LacquerDir>
+    <LacquerDir Condition="!HasTrailingSlash('$(LacquerDir)')">$(LacquerDir)\</LacquerDir>
+  </PropertyGroup>
+</Project>

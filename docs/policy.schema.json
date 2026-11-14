@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jeffadickson/PlugForge/docs/policy.schema.json",
+  "title": "PlugForge guardrail policy",
+  "description": "Schema for %ProgramData%\\PlugForge\\policy.json. PlugForge itself ignores unknown properties and matches names case-insensitively; this schema is stricter (additionalProperties: false) so that typos are caught by editors and CI. The file may contain // comments and trailing commas, which plain JSON Schema validators do not accept: strip them first (see docs/policy.sample.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "deviceMatch": {
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{4}:([0-9A-Fa-f]{4}|\\*)$",
+      "description": "VVVV:PPPP (vendor:product, hex) or VVVV:* for every product of a vendor."
+    }
+  },
+  "properties": {
+    "readOnly": {
+      "type": "boolean",
+      "default": false,
+      "description": "Refuse every system change; list, tree, export, drivers, policy and dry runs still work."
+    },
+    "protectedServices": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "default": ["HidUsb", "kbdhid", "mouhid", "hidclass", "usbhub", "usbhub3", "USB3HUB", "usbccgp", "usbxhci", "usbehci", "usbuhci", "usbohci", "USBSTOR", "UASPStor", "disk", "storahci", "stornvme", "BthUsb", "BTHPORT"],
+      "description": "Windows service names whose devices may not have their driver replaced, restored, disabled or restarted. Replaces the built-in list when present."
+    },
+    "allowedDrivers": {
+      "type": "array",
+      "items": { "enum": ["winusb", "libusb0", "libusbk", "cdc"] },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Drivers that may be installed. Empty means winusb, libusb0, libusbk and cdc (never the 'user' type)."
+    },
+    "blockedDevices": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/deviceMatch" },
+      "default": [],
+      "description": "Devices that must never be touched."
+    },
+    "allowedDevices": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/deviceMatch" },
+      "default": [],
+      "description": "When non-empty, only these devices may be changed."
+    },
+    "allowSelfSigning": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow creating a self-signed certificate, trusting it in the machine Root and Trusted Publisher stores, and signing the catalog."
+    },
+    "allowTrustCertificate": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow the trust-cert command (humans only; agents can never run it)."
+    },
+    "allowDriverPacks": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow libusb0 / libusbK driver packs and custom driver files."
+    },
+    "allowExternalInf": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow an external INF template (a hostile INF would run with the machine-trusted certificate)."
+    },
+    "allowDeviceControl": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow enable, disable and restart of devices."
+    },
+    "allowDeviceRemoval": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow remove-device."
+    },
+    "allowDriverPackageRemoval": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow deleting driver-store packages (driver-remove, restore)."
+    },
+    "allowRemoveAnyDriverPackage": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also allow removing packages that PlugForge/libwdi did not generate (vendor drivers). Dangerous."
+    },
+    "allowUnpinnedPackExecutables": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow running an executable from a driver pack (libusb-win32 install-filter.exe, which runs elevated) whose SHA-256 is not in pinnedPackHashes."
+    },
+    "mcpRequireApproval": {
+      "type": "boolean",
+      "default": false,
+      "description": "MCP server: execute a system-changing tool call only after the human approves it in the client (MCP elicitation); a client that cannot show the prompt gets previews only. When unset it is true whenever the server runs elevated or the no-UAC runner is installed; set false to let a non-prompting client self-confirm."
+    },
+    "allowNetwork": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow check-updates (one anonymous request to api.github.com)."
+    },
+    "maxMutationsPerBatch": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 1,
+      "description": "Maximum number of system-changing commands in one JSON batch."
+    }
+  }
+}

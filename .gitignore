@@ -1,0 +1,9 @@
+# build output (the build writes to PLUGFORGE_ARTIFACTS, but a plain `dotnet build` writes here)
+bin/
+obj/
+artifacts/
+.vs/
+*.user
+*.suo
+# local scratch
+*.tmp

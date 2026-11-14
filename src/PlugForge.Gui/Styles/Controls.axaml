@@ -1,0 +1,424 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- ===== Typography (spec 4.3) ===== -->
+  <Style Selector="TextBlock.title">
+    <Setter Property="FontFamily" Value="{StaticResource PfFontTitle}" />
+    <Setter Property="FontSize" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="TextBlock.subtitle">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="TextBlock.body">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="TextBlock.caption">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextSecondary}" />
+  </Style>
+  <Style Selector="TextBlock.section">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextSecondary}" />
+  </Style>
+  <Style Selector="TextBlock.tertiary">
+    <Setter Property="Foreground" Value="{DynamicResource PfTextTertiary}" />
+  </Style>
+  <Style Selector="TextBlock.mono">
+    <Setter Property="FontFamily" Value="{StaticResource PfFontMono}" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+  <Style Selector="TextBlock.monosmall">
+    <Setter Property="FontFamily" Value="{StaticResource PfFontMono}" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextSecondary}" />
+  </Style>
+
+  <!-- ===== Icons ===== -->
+  <Style Selector="Path.icon">
+    <Setter Property="Width" Value="16" />
+    <Setter Property="Height" Value="16" />
+    <Setter Property="Stretch" Value="None" />
+    <Setter Property="Stroke" Value="{DynamicResource PfTextSecondary}" />
+    <Setter Property="StrokeThickness" Value="1.5" />
+    <Setter Property="StrokeLineCap" Value="Round" />
+    <Setter Property="StrokeJoin" Value="Round" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Path.icon.primary"><Setter Property="Stroke" Value="{DynamicResource PfTextPrimary}" /></Style>
+  <Style Selector="Path.icon.accent"><Setter Property="Stroke" Value="{DynamicResource PfAccent}" /></Style>
+  <Style Selector="Path.icon.onaccent"><Setter Property="Stroke" Value="{DynamicResource PfAccentTextOn}" /></Style>
+  <Style Selector="Path.icon.success"><Setter Property="Stroke" Value="{DynamicResource PfSuccessIcon}" /></Style>
+  <Style Selector="Path.icon.warning"><Setter Property="Stroke" Value="{DynamicResource PfWarningIcon}" /></Style>
+  <Style Selector="Path.icon.danger"><Setter Property="Stroke" Value="{DynamicResource PfDangerIcon}" /></Style>
+  <Style Selector="Path.icon.tertiary"><Setter Property="Stroke" Value="{DynamicResource PfTextTertiary}" /></Style>
+  <Style Selector="Path.icon.large">
+    <Setter Property="RenderTransform" Value="scale(1.5)" />
+  </Style>
+
+  <!-- ===== Surfaces ===== -->
+  <Style Selector="Border.card">
+    <Setter Property="Background" Value="{DynamicResource PfBgSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderCard}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="Border.pill">
+    <Setter Property="Background" Value="{DynamicResource PfBgSurfaceAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderCard}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12,6" />
+    <Setter Property="MinHeight" Value="48" />
+  </Style>
+  <Style Selector="Border.pill.target">
+    <Setter Property="Background" Value="{DynamicResource PfAccentSubtle}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfAccent}" />
+  </Style>
+  <Style Selector="Border.tile">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayHover}" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+
+  <!-- Banners: warning (admin), danger (denied / failed), success -->
+  <Style Selector="Border.banner">
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Padding" Value="12,8" />
+    <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector="Border.banner.warning">
+    <Setter Property="Background" Value="{DynamicResource PfWarningBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfWarningBorder}" />
+  </Style>
+  <Style Selector="Border.banner.danger">
+    <Setter Property="Background" Value="{DynamicResource PfDangerBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfDangerBorder}" />
+  </Style>
+  <Style Selector="Border.banner.success">
+    <Setter Property="Background" Value="{DynamicResource PfSuccessBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfSuccessBorder}" />
+  </Style>
+  <Style Selector="TextBlock.warningText"><Setter Property="Foreground" Value="{DynamicResource PfWarningFg}" /></Style>
+  <Style Selector="TextBlock.dangerText"><Setter Property="Foreground" Value="{DynamicResource PfDangerFg}" /></Style>
+  <Style Selector="TextBlock.successText"><Setter Property="Foreground" Value="{DynamicResource PfSuccessFg}" /></Style>
+
+  <!-- Chips -->
+  <Style Selector="Border.chip">
+    <Setter Property="Background" Value="{DynamicResource PfChipNeutralBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfChipNeutralBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="6,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.chip TextBlock">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource PfChipNeutralFg}" />
+  </Style>
+  <Style Selector="Border.chip.accent">
+    <Setter Property="Background" Value="{DynamicResource PfChipAccentBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfChipAccentBorder}" />
+  </Style>
+  <Style Selector="Border.chip.accent TextBlock"><Setter Property="Foreground" Value="{DynamicResource PfChipAccentFg}" /></Style>
+  <Style Selector="Border.chip.warning">
+    <Setter Property="Background" Value="{DynamicResource PfWarningBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfWarningBorder}" />
+  </Style>
+  <Style Selector="Border.chip.warning TextBlock"><Setter Property="Foreground" Value="{DynamicResource PfWarningFg}" /></Style>
+  <Style Selector="Border.chip.mono TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource PfFontMono}" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+
+  <!-- ===== Buttons (spec 5.6) ===== -->
+  <Style Selector="Button">
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Background" Value="{DynamicResource PfBtnFill}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBtnBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfBtnHover}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBtnBorder}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfBtnPressed}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="Button:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfBtnDisabledFill}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextDisabled}" />
+  </Style>
+
+  <!-- primary -->
+  <Style Selector="Button.primary">
+    <Setter Property="MinHeight" Value="40" />
+    <Setter Property="MinWidth" Value="176" />
+    <Setter Property="Padding" Value="20,0" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Background" Value="{DynamicResource PfAccent}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource PfAccentTextOn}" />
+  </Style>
+  <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfAccentHover}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource PfAccentTextOn}" />
+  </Style>
+  <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfAccentPressed}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfAccentTextOn}" />
+  </Style>
+  <Style Selector="Button.primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfBtnDisabledFill}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextDisabled}" />
+  </Style>
+  <Style Selector="Button.primary:disabled Path.icon"><Setter Property="Stroke" Value="{DynamicResource PfTextDisabled}" /></Style>
+
+  <!-- secondary (footer height matches primary) -->
+  <Style Selector="Button.footer"><Setter Property="MinHeight" Value="40" /></Style>
+
+  <!-- subtle / ghost -->
+  <Style Selector="Button.subtle">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="8,0" />
+  </Style>
+  <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayHover}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayPressed}" />
+  </Style>
+  <Style Selector="Button.subtle:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextDisabled}" />
+  </Style>
+  <Style Selector="Button.subtle:disabled Path.icon"><Setter Property="Stroke" Value="{DynamicResource PfTextDisabled}" /></Style>
+  <Style Selector="Button.icon">
+    <Setter Property="Width" Value="32" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+
+
+  <!-- clickable ID chip (copies VID:PID) -->
+  <Style Selector="Button.chipbutton">
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="Padding" Value="8,2" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Background" Value="{DynamicResource PfChipNeutralBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfChipNeutralBorder}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.chipbutton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayPressed}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderControl}" />
+  </Style>
+  <!-- ===== Text inputs ===== -->
+  <Style Selector="TextBox">
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="FontSize" Value="14" />
+  </Style>
+  <!-- inline-editable title: looks like text until hovered or focused -->
+  <Style Selector="TextBox.inline">
+    <Setter Property="FontFamily" Value="{StaticResource PfFontTitle}" />
+    <Setter Property="FontSize" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="Padding" Value="4,0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBox.inline:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderCard}" />
+  </Style>
+
+
+  <!-- ===== Device list rows (spec 5.1) ===== -->
+  <Style Selector="ListBox.devices">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="0,0,8,0" />
+  </Style>
+  <Style Selector="ListBox.devices > ListBoxItem">
+    <Setter Property="MinHeight" Value="60" />
+    <Setter Property="Margin" Value="0,2" />
+    <Setter Property="Padding" Value="12,8" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="ListBox.devices > ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayHover}" />
+  </Style>
+  <Style Selector="ListBox.devices > ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfAccentSubtle}" />
+  </Style>
+  <Style Selector="ListBox.devices > ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfAccentSubtleHover}" />
+  </Style>
+  <Style Selector="ListBox.devices > ListBoxItem Border.selbar"><Setter Property="IsVisible" Value="False" /></Style>
+  <Style Selector="ListBox.devices > ListBoxItem:selected Border.selbar"><Setter Property="IsVisible" Value="True" /></Style>
+
+  <!-- ===== Driver cards (spec 5.4): a ListBox whose items look like selectable cards ===== -->
+  <Style Selector="ListBox.cards">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="-4" />
+  </Style>
+  <Style Selector="ListBox.cards > ListBoxItem">
+    <Setter Property="Margin" Value="4" />
+    <Setter Property="Padding" Value="16,12" />
+    <Setter Property="MinHeight" Value="78" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Background" Value="{DynamicResource PfBgSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderCardStrong}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="ListBox.cards > ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayHover}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderCardStrongHover}" />
+  </Style>
+  <Style Selector="ListBox.cards > ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayPressed}" />
+  </Style>
+  <!-- the 2 px selected border is compensated by 1 px less padding, so text never shifts -->
+  <Style Selector="ListBox.cards > ListBoxItem:selected">
+    <Setter Property="Padding" Value="15,11" />
+  </Style>
+  <Style Selector="ListBox.cards > ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfAccentSubtle}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfAccent}" />
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
+  <Style Selector="ListBox.cards > ListBoxItem Path.check"><Setter Property="IsVisible" Value="False" /></Style>
+  <Style Selector="ListBox.cards > ListBoxItem:selected Path.check"><Setter Property="IsVisible" Value="True" /></Style>
+
+  <!-- ===== Log rows ===== -->
+  <Style Selector="ListBox.log > ListBoxItem">
+    <Setter Property="MinHeight" Value="18" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0" />
+  </Style>
+  <Style Selector="ListBox.log > ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="ListBox.log > ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayHover}" />
+  </Style>
+
+  <!-- ===== Keyboard focus ring (2 px, 2 px gap; visible for keyboard focus only) ===== -->
+  <Style Selector="Button:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource PfFocusRing}" />
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
+  <Style Selector="ToggleButton:focus-visible">
+    <Setter Property="FocusAdorner">
+      <FocusAdornerTemplate><Border BorderBrush="{DynamicResource PfFocusRing}" BorderThickness="2" CornerRadius="6" Margin="-4" /></FocusAdornerTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBoxItem:focus-visible">
+    <Setter Property="FocusAdorner">
+      <FocusAdornerTemplate><Border BorderBrush="{DynamicResource PfFocusRing}" BorderThickness="2" CornerRadius="10" Margin="-2" /></FocusAdornerTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="TextBox:focus-visible">
+    <Setter Property="FocusAdorner">
+      <FocusAdornerTemplate><Border BorderBrush="{DynamicResource PfFocusRing}" BorderThickness="2" CornerRadius="6" Margin="-3" /></FocusAdornerTemplate>
+    </Setter>
+  </Style>
+  <!-- compact table rows (driver store) -->
+  <Style Selector="ListBox.table > ListBoxItem">
+    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="Padding" Value="12,4" />
+  </Style>
+  <!-- compact density (window narrower than 900 or shorter than 600) -->
+  <Style Selector="Window.compact ListBox.cards > ListBoxItem">
+    <Setter Property="MinHeight" Value="48" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="Window.compact ListBox.cards > ListBoxItem:selected">
+    <Setter Property="Padding" Value="11,7" />
+  </Style>
+  <Style Selector="Window.compact TextBlock.cardnote"><Setter Property="IsVisible" Value="False" /></Style>
+  <Style Selector="Window.compact ListBox.cards > ListBoxItem Border.packwrap"><Setter Property="IsVisible" Value="False" /></Style>
+  <Style Selector="ListBox.cards > ListBoxItem Border.packshort"><Setter Property="IsVisible" Value="False" /></Style>
+  <Style Selector="Window.compact ListBox.cards > ListBoxItem Border.packshort"><Setter Property="IsVisible" Value="True" /></Style>
+  <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.1" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.1" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.danger">
+    <Setter Property="Foreground" Value="{DynamicResource PfDangerFg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfDangerBorder}" />
+  </Style>
+  <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfDangerBg}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfDangerFg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfDangerBorder}" />
+  </Style>
+  <!-- the log drawer toggle must not turn accent-blue when open -->
+  <Style Selector="ToggleButton.subtle:checked /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <Style Selector="ToggleButton.subtle:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfOverlayHover}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfTextPrimary}" />
+  </Style>
+  <!-- busy: the primary stays accent (in progress), it does not look disabled -->
+  <Style Selector="Button.primary.busy:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource PfAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource PfAccentTextOn}" />
+  </Style>
+  <Style Selector="Button.primary.busy:disabled Path.icon"><Setter Property="Stroke" Value="{DynamicResource PfAccentTextOn}" /></Style>
+  <Style Selector="Button.primary.busy:disabled TextBlock"><Setter Property="Foreground" Value="{DynamicResource PfAccentTextOn}" /></Style>
+  <!-- a disabled primary must stay readable: it explains what is blocked -->
+  <Style Selector="Button.primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource PfTextTertiary}" />
+  </Style>
+  <!-- title field while busy or unavailable: plain text, not a grey slab -->
+  <Style Selector="TextBox.inline:disabled /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="TextBox.inline:disabled /template/ TextBlock#PART_Watermark"><Setter Property="Foreground" Value="{DynamicResource PfTextSecondary}" /></Style>
+  <Style Selector="TextBox.inline:disabled"><Setter Property="Foreground" Value="{DynamicResource PfTextSecondary}" /></Style>
+  <!-- search field -->
+  <Style Selector="TextBox.search">
+    <Setter Property="Background" Value="{DynamicResource PfBgSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfBorderCardStrong}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource PfTextPlaceholder}" />
+    <Setter Property="CornerRadius" Value="6" />
+  </Style>
+  <Style Selector="TextBox.search:pointerover /template/ Border#PART_BorderElement, TextBox.search:focus /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource PfBgSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PfAccent}" />
+  </Style>
+</Styles>

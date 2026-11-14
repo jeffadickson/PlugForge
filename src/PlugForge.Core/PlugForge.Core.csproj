@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>PlugForge.Core</RootNamespace>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Classic DllImport is used throughout: the signing/catalog structs are hand-marshalled. -->
+    <NoWarn>$(NoWarn);SYSLIB1054;CA1416</NoWarn>
+    <Description>Port of libwdi (the library behind Zadig) to .NET: USB device enumeration, driver INF/CAT generation, self-signing and installation.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WithCulture=false: "*.cat.in" would otherwise be taken for a Catalan satellite resource. -->
+    <EmbeddedResource Include="Resources\**\*" WithCulture="false" />
+    <InternalsVisibleTo Include="PlugForge.Tests" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+    <PackageReference Include="SharpCompress" Version="0.50.8" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.14" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
+  </ItemGroup>
+
+</Project>

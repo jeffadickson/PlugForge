@@ -1,0 +1,28 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlugForge.Gui.ConfirmDialog"
+        Title="Confirm" Width="480" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource PfBgSurface}"
+        FontFamily="{StaticResource PfFontUi}" FontSize="14">
+  <StackPanel>
+    <StackPanel Margin="24,24,24,20" Spacing="12">
+      <TextBlock x:Name="TitleText" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource PfTextPrimary}" TextWrapping="Wrap" />
+      <TextBlock x:Name="MessageText" TextWrapping="Wrap" Foreground="{DynamicResource PfTextSecondary}" />
+      <!-- the security-relevant sentence gets its own warning block -->
+      <Border x:Name="NoteBanner" Classes="banner warning" IsVisible="False" Padding="12,8">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+          <Path Classes="icon warning" Data="{StaticResource PfIconShield}" VerticalAlignment="Top" Margin="0,2,0,0" />
+          <TextBlock Grid.Column="1" x:Name="NoteText" Classes="body warningText" TextWrapping="Wrap" />
+        </Grid>
+      </Border>
+    </StackPanel>
+    <Border Background="{DynamicResource PfBgSurfaceAlt}" BorderBrush="{DynamicResource PfBorderCard}" BorderThickness="0,1,0,0" Padding="24,16">
+      <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <!-- Cancel is the default (Esc and first focus): a security prompt must not be confirmed by an accidental Enter -->
+        <Button x:Name="NoButton" Content="Cancel" MinWidth="96" MinHeight="40" IsCancel="True" />
+        <Button x:Name="YesButton" Content="Confirm" Classes="primary" MinWidth="120" />
+      </StackPanel>
+    </Border>
+  </StackPanel>
+</Window>

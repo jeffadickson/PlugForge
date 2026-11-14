@@ -72,6 +72,13 @@ public sealed partial class MainWindow : Window
 
     public Task<bool> ConfirmAsync(string title, string message) => ConfirmDialog.ShowAsync(this, title, message);
 
+    /// <summary>Dragging the log drawer's top edge: 100 px up to half the window.</summary>
+    private void OnLogResize(object? sender, Avalonia.Input.VectorEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        vm.LogHeight = Math.Clamp(vm.LogHeight - e.Vector.Y, 100, Math.Max(100, Bounds.Height / 2));
+    }
+
     private async void OnCopyLog(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel vm || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;

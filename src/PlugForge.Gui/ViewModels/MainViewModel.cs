@@ -42,6 +42,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>The devices matching the search box (all of them when it is empty): what the list shows.</summary>
     public ObservableCollection<UsbDevice> VisibleDevices { get; } = [];
     [ObservableProperty] private string _filterText = "";
+    public string SearchPlaceholder => Devices.Count == 0 ? "Filter devices" : $"Filter {Devices.Count} device{(Devices.Count == 1 ? "" : "s")}";
     public bool NoMatches => Devices.Count > 0 && VisibleDevices.Count == 0;
     public bool ShowList => VisibleDevices.Count > 0;
     public bool ShowEmpty => Devices.Count == 0;
@@ -62,6 +63,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (UsbDevice d in list) VisibleDevices.Add(d);
         _rebuilding = false;
         OnPropertyChanged(nameof(ShowSelectPrompt)); OnPropertyChanged(nameof(ShowConnectPrompt));
+        OnPropertyChanged(nameof(SearchPlaceholder));
         OnPropertyChanged(nameof(NoMatches)); OnPropertyChanged(nameof(ShowList)); OnPropertyChanged(nameof(ShowEmpty)); OnPropertyChanged(nameof(DeviceCountText));
     }
     public ObservableCollection<LogEntry> LogLines { get; } = [];
@@ -102,12 +104,16 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ---- presentation state for the redesigned window ----------------------------------------------------------------
     [ObservableProperty] private bool _isLogOpen;
+    [ObservableProperty] private double _logHeight = 150;
     [ObservableProperty] private bool _isNarrow;
     [ObservableProperty] private bool _unseenProblems;
     [ObservableProperty] private string _lastLogLine = "";
     [ObservableProperty] private ResultKind _resultKind;
     [ObservableProperty] private string _resultMessage = "";
     [ObservableProperty] private string _resultTitle = "";
+    [ObservableProperty] private string _resultHint = "";
+    public bool HasResultHint => ResultHint.Length > 0;
+    partial void OnResultHintChanged(string value) => OnPropertyChanged(nameof(HasResultHint));
 
     public bool HasSelection => SelectedDevice is not null;
     public bool ShowSelectPrompt => !HasSelection && Devices.Count > 0;
@@ -148,11 +154,26 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ToggleLog() => IsLogOpen = !IsLogOpen;
 
+    /// <summary>One line telling the user what to try, for the errors people actually hit.</summary>
+    internal static string HintFor(WdiError error, string message)
+    {
+        if (message.Contains("0x80070005", StringComparison.OrdinalIgnoreCase) || error is WdiError.Access)
+            return "Run PlugForge as administrator, and check that no security software is blocking the driver store.";
+        if (error == WdiError.NeedsAdmin) return "Relaunch PlugForge as administrator.";
+        if (error == WdiError.Unsigned || message.Contains("0x800B0109", StringComparison.OrdinalIgnoreCase) || message.Contains("0x800B0100", StringComparison.OrdinalIgnoreCase))
+            return "Windows refused the signature. Secure Boot, HVCI or S mode can block self-signed driver packages.";
+        if (error == WdiError.PolicyDenied) return "The guardrail policy forbids this change; ask whoever manages the policy.";
+        if (error is WdiError.NoDevice or WdiError.NotFound) return "The device may have been unplugged. Rescan and try again.";
+        if (error == WdiError.Busy || error == WdiError.PendingInstallation) return "Another installation is in progress. Wait for it to finish and try again.";
+        if (error == WdiError.Timeout) return "The device did not respond in time. Replug it, rescan and try again.";
+        return "";
+    }
+
     [RelayCommand]
     private void ShowLog() => IsLogOpen = true;
 
     [RelayCommand]
-    private void DismissResult() { ResultKind = ResultKind.None; ResultMessage = ""; ResultTitle = ""; }
+    private void DismissResult() { ResultKind = ResultKind.None; ResultMessage = ""; ResultTitle = ""; ResultHint = ""; }
 
     /// <summary>A success notice goes away by itself after a few seconds; a failure stays until dismissed.</summary>
     private async void AutoDismissSuccess()
@@ -184,7 +205,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     private bool _keepResult;
-    private void ClearResult() { if (!_keepResult) { ResultKind = ResultKind.None; ResultMessage = ""; } }
+    private void ClearResult() { if (!_keepResult) { ResultKind = ResultKind.None; ResultMessage = ""; ResultHint = ""; } }
 
     public bool CanOperate => !IsBusy && SelectedDevice is not null;
     public bool NeedsPack => SelectedDriver.Type is DriverType.LibUsb0 or DriverType.LibUsbK;
@@ -300,6 +321,7 @@ public sealed partial class MainViewModel : ObservableObject
                 ResultKind = ResultKind.Error;
                 ResultTitle = "Installation failed";
                 ResultMessage = "Access denied. The driver store refused the package (0x80070005).";
+                ResultHint = HintFor(WdiError.Access, ResultMessage);
                 StatusText = "Installation failed: Access denied.";
                 LogLines.Add(new LogEntry("08:42:11", Microsoft.Extensions.Logging.LogLevel.Error, "pnputil /add-driver failed (0x80070005): access is denied"));
                 LastLogLine = LogLines[^1].Message;
@@ -458,6 +480,7 @@ public sealed partial class MainViewModel : ObservableObject
             ResultKind = result.Success ? ResultKind.Success : ResultKind.Error;
             if (result.Success) AutoDismissSuccess();
             ResultTitle = result.Success ? $"{SelectedDriver.Name} installed" : "Installation failed";
+            ResultHint = result.Success ? "" : HintFor(result.Error, result.Message);
             ResultMessage = result.Success ? $"{device.Description} now uses {SelectedDriver.Name}." : $"{result.Error.Describe()}. {result.Message}";
             if (result.Success) _logger.Info(result.Message); else _logger.Error(result.Message);
         }

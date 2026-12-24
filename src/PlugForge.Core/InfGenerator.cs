@@ -43,7 +43,7 @@ public static partial class InfGenerator
         TokenRegex().Replace(template, m =>
             entities.TryGetValue(m.Groups[1].Value, out string? value) ? value : m.Value);
 
-    public static string LoadTemplate(string name) => VendorDatabase.ReadResourceText(name);
+    public static Result<string, WdiFailure> LoadTemplate(string name) => VendorDatabase.ReadResourceText(name);
 
     /// <summary>Reads the non-comment, non-blank file names of a (token-expanded) <c>.cat.in</c> list.</summary>
     public static List<string> ParseCatList(string expanded)
@@ -91,11 +91,11 @@ public static partial class InfGenerator
     /// Writes INF text the way libwdi does: UTF-16 LE with a BOM, which is the only way to get non-English device
     /// descriptions to display correctly in Device Manager.
     /// </summary>
-    public static void WriteInf(string path, string text)
+    public static Result<WdiFailure> WriteInf(string path, string text) => Attempt.Do($"Could not write '{path}'", () =>
     {
         using var stream = File.Create(path);
         var enc = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
         stream.Write(enc.GetPreamble());
         stream.Write(enc.GetBytes(text));
-    }
+    });
 }

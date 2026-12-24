@@ -40,6 +40,43 @@ public static class UsbIds
         }
     }
 
+    /// <summary>A VID or PID typed by a person or an agent: 1-4 hex digits, optionally with 0x.</summary>
+    public static Result<ushort, WdiFailure> ParseId(string text, string what)
+    {
+        string t = text.Trim();
+        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) t = t[2..];
+        return Result.FromTry(ushort.TryParse(t, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort v), v,
+            new WdiFailure(WdiError.InvalidParam, $"'{text}' is not a valid hexadecimal {what}"));
+    }
+
+    /// <summary>A composite interface number (MI): one byte. A larger value is refused rather than cut down to some other interface.</summary>
+    public static Result<byte, WdiFailure> ParseInterface(string text, string what = "MI") =>
+        ParseId(text, what).Bind(v => Result.FromCondition(v <= byte.MaxValue, (byte)v,
+            new WdiFailure(WdiError.InvalidParam, $"'{text}' is not a valid {what}: interface numbers go from 00 to FF")));
+
+    /// <summary>The ids that name a device, as typed in any front end; what was not given stays null.</summary>
+    public static Result<(ushort? Vid, ushort? Pid, byte? Mi), WdiFailure> ParseDevice(string? vid, string? pid, string? mi)
+    {
+        ushort? v = null, p = null;
+        byte? m = null;
+        if (vid is not null)
+        {
+            if (!ParseId(vid, "VID").TryGetValue(out ushort id, out WdiFailure? bad)) return bad;
+            v = id;
+        }
+        if (pid is not null)
+        {
+            if (!ParseId(pid, "PID").TryGetValue(out ushort id, out WdiFailure? bad)) return bad;
+            p = id;
+        }
+        if (mi is not null)
+        {
+            if (!ParseInterface(mi).TryGetValue(out byte id, out WdiFailure? bad)) return bad;
+            m = id;
+        }
+        return (v, p, m);
+    }
+
     // sscanf("%04X") semantics: up to maxDigits hex digits, ignores trailing garbage.
     private static bool TryHex(ReadOnlySpan<char> s, int maxDigits, out uint value)
     {
@@ -91,12 +128,12 @@ public static class VendorDatabase
             yield return line;
     }
 
-    internal static string ReadResourceText(string name)
+    internal static Result<string, WdiFailure> ReadResourceText(string name)
     {
         Assembly asm = typeof(VendorDatabase).Assembly;
         string? full = asm.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith("." + name, StringComparison.OrdinalIgnoreCase))
-            ?? throw new WdiException(WdiError.NotFound, $"Embedded resource '{name}' not found");
+            .FirstOrDefault(n => n.EndsWith("." + name, StringComparison.OrdinalIgnoreCase));
+        if (full is null) return new WdiFailure(WdiError.NotFound, $"Embedded resource '{name}' not found");
         using Stream stream = asm.GetManifestResourceStream(full)!;
         using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd();

@@ -63,26 +63,40 @@ public static partial class Security
     private static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder buffer, uint length, uint flags);
 
     /// <summary>The real path behind a handle (links and junctions resolved), without the <c>\\?\</c> prefix.</summary>
-    internal static string FinalPath(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    internal static Result<string, WdiFailure> FinalPath(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
     {
         var sb = new System.Text.StringBuilder(1024);
         uint n = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-        if (n == 0 || n >= sb.Capacity) throw new WdiException(WdiError.Io, "Cannot resolve the real path of a file handle");
+        if (n == 0 || n >= sb.Capacity) return new WdiFailure(WdiError.Io, "Cannot resolve the real path of a file handle");
         string p = sb.ToString();
         return p.StartsWith(@"\\?\", StringComparison.Ordinal) ? p[4..] : p;
     }
 
     /// <summary>The real path of a directory after following every link on the way.</summary>
-    internal static string FinalDirectoryPath(string directory)
+    internal static Result<string, WdiFailure> FinalDirectoryPath(string directory)
     {
         using var h = CreateFileW(directory, 0, 7, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x02000000 /* BACKUP_SEMANTICS */, IntPtr.Zero);
-        if (h.IsInvalid) throw new WdiException(WdiError.Io, $"Cannot open directory '{directory}'");
+        if (h.IsInvalid) return new WdiFailure(WdiError.Io, $"Cannot open directory '{directory}'");
         return FinalPath(h);
     }
 
     private static bool InsideOrSame(string path, string root) =>
         string.Equals(path.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
         || (path.TrimEnd('\\') + "\\").StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Fails with <paramref name="otherwise"/> unless the real path behind <paramref name="handle"/> is inside <paramref name="containerFinal"/>.</summary>
+    private static Result<WdiFailure> RequireInside(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string containerFinal, string otherwise)
+    {
+        if (!FinalPath(handle).TryGetValue(out string? real, out WdiFailure? unresolved)) return unresolved;
+        return Result.FromCondition(InsideOrSame(real, containerFinal), new WdiFailure(WdiError.PolicyDenied, otherwise));
+    }
+
+    /// <summary>As <see cref="RequireInside"/> for a directory given by path.</summary>
+    private static Result<WdiFailure> RequireDirectoryInside(string directory, string rootFinal, string otherwise)
+    {
+        if (!FinalDirectoryPath(directory).TryGetValue(out string? real, out WdiFailure? unresolved)) return unresolved;
+        return Result.FromCondition(InsideOrSame(real, rootFinal), new WdiFailure(WdiError.PolicyDenied, otherwise));
+    }
 
     private static readonly string[] CopyableExtensions = [".inf", ".cat", ".sys", ".dll", ".exe"];
 
@@ -96,22 +110,19 @@ public static partial class Security
     /// <paramref name="containerFinal"/> (so a swapped-in parent junction is caught, not only a swapped leaf), and then deletion is requested on
     /// that handle (FileDispositionInfo). There is no window between the check and the delete.
     /// </summary>
-    private static void DeleteEntryNoFollow(string target, string containerFinal)
+    private static Result<WdiFailure> DeleteEntryNoFollow(string target, string containerFinal)
     {
         using var h = CreateFileW(target, 0x00010000 /* DELETE */ | 0x80 /* FILE_READ_ATTRIBUTES */, 7, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x00200000 /* OPEN_REPARSE_POINT */, IntPtr.Zero);
-        if (h.IsInvalid) throw new WdiException(WdiError.Access, $"Could not replace '{target}'");
-        if (!InsideOrSame(FinalPath(h), containerFinal))
-            throw new WdiException(WdiError.PolicyDenied, $"'{target}' resolves outside its folder; replace aborted");
-        int deleteFile = 1;
-        if (!SetFileInformationByHandle(h, 4 /* FileDispositionInfo */, ref deleteFile, sizeof(int)))
-            throw new WdiException(WdiError.Access, $"Could not replace '{target}'");
+        if (h.IsInvalid) return new WdiFailure(WdiError.Access, $"Could not replace '{target}'");
+        if (RequireInside(h, containerFinal, $"'{target}' resolves outside its folder; replace aborted").TryGetError(out WdiFailure? outside)) return outside;
+        return Result.FromCondition(DeleteOnClose(h), new WdiFailure(WdiError.Access, $"Could not replace '{target}'"));
     }
 
-    /// <summary>Requests deletion of the file behind <paramref name="handle"/> (which must have DELETE access) when it is closed.</summary>
-    private static void DeleteOnClose(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    /// <summary>Requests deletion of the file behind <paramref name="handle"/> (which must have DELETE access) when it is closed. False when Windows refused.</summary>
+    private static bool DeleteOnClose(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
     {
         int deleteFile = 1;
-        SetFileInformationByHandle(handle, 4 /* FileDispositionInfo */, ref deleteFile, sizeof(int));
+        return SetFileInformationByHandle(handle, 4 /* FileDispositionInfo */, ref deleteFile, sizeof(int));
     }
 
     /// <summary>
@@ -120,43 +131,45 @@ public static partial class Security
     /// same handle, so there is no path-based cleanup that a swapped directory could redirect. An existing entry is replaced only after its own real
     /// path is confirmed inside and it was removed with <see cref="DeleteEntryNoFollow"/>.
     /// </summary>
-    private static FileStream CreateVerifiedFile(string target, string containerFinal, string what)
+    private static Result<FileStream, WdiFailure> CreateVerifiedFile(string target, string containerFinal, string what)
     {
+        string outsideMessage = $"'{target}' resolves outside its folder; {what} aborted";
         for (int attempt = 0; attempt < 2; attempt++)
         {
             // GENERIC_WRITE | DELETE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL
             Microsoft.Win32.SafeHandles.SafeFileHandle h = CreateFileW(target, 0x40000000 | 0x00010000, 0, IntPtr.Zero, 1, 0x80, IntPtr.Zero);
             if (!h.IsInvalid)
             {
-                if (!InsideOrSame(FinalPath(h), containerFinal))
+                if (RequireInside(h, containerFinal, outsideMessage).TryGetError(out WdiFailure? outside))
                 {
-                    DeleteOnClose(h);
+                    bool removed = DeleteOnClose(h);
                     h.Dispose();
-                    throw new WdiException(WdiError.PolicyDenied, $"'{target}' resolves outside its folder; {what} aborted");
+                    return removed ? outside : outside with { Message = outside.Message + "; the empty file it created there could not be removed" };
                 }
                 return new FileStream(h, FileAccess.Write, 4096);
             }
             int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            h.Dispose();
             if (attempt == 0 && error is 80 or 183)      // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
             {
                 using (var existing = CreateFileW(target, 0, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
                 {
-                    if (existing.IsInvalid || !InsideOrSame(FinalPath(existing), containerFinal))
-                        throw new WdiException(WdiError.PolicyDenied, $"'{target}' resolves outside its folder; {what} aborted");
+                    if (existing.IsInvalid) return new WdiFailure(WdiError.PolicyDenied, outsideMessage);
+                    if (RequireInside(existing, containerFinal, outsideMessage).TryGetError(out WdiFailure? planted)) return planted;
                 }
-                DeleteEntryNoFollow(target, containerFinal);
+                if (DeleteEntryNoFollow(target, containerFinal).TryGetError(out WdiFailure? kept)) return kept;
                 continue;
             }
-            throw new WdiException(WdiError.Access, $"Could not create '{target}' (error {error})");
+            return new WdiFailure(WdiError.Access, $"Could not create '{target}' (error {error})");
         }
-        throw new WdiException(WdiError.Access, $"Could not create '{target}'");
+        return new WdiFailure(WdiError.Access, $"Could not create '{target}'");
     }
 
     /// <summary>
     /// Creates <paramref name="dir"/> one level at a time below an already verified root: before each level is created, its parent's real path
     /// must still be inside <paramref name="rootFinal"/>, so a swapped-in junction never receives a new directory.
     /// </summary>
-    private static void CreateDirectoriesInside(string root, string rootFinal, string dir)
+    private static Result<WdiFailure> CreateDirectoriesInside(string root, string rootFinal, string dir)
     {
         string current = root;
         foreach (string segment in Path.GetRelativePath(root, dir).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
@@ -165,13 +178,15 @@ public static partial class Security
             string next = Path.Combine(current, segment);
             if (!Directory.Exists(next))
             {
-                if (!InsideOrSame(FinalDirectoryPath(current), rootFinal))
-                    throw new WdiException(WdiError.PolicyDenied, $"'{current}' resolves outside the output folder (a link was planted); aborted");
-                Directory.CreateDirectory(next);
+                if (RequireDirectoryInside(current, rootFinal, $"'{current}' resolves outside the output folder (a link was planted); aborted").TryGetError(out WdiFailure? outside))
+                    return outside;
+                if (Attempt.Do(() => Directory.CreateDirectory(next)).TryGetError(out WdiFailure? failed)) return failed;
             }
             current = next;
         }
+        return Result.Ok<WdiFailure>();
     }
+
     /// <summary>
     /// Copies a finished driver package into a (possibly user-writable) folder from an elevated process without being steered by a
     /// junction or symlink that an unprivileged user planted or swapped in after validation: only package file types are copied; every
@@ -179,13 +194,14 @@ public static partial class Security
     /// <c>CreateNew</c> (an existing file is replaced only after its real path is confirmed inside the destination), and the real path of
     /// each new file is checked again before any content is written.
     /// </summary>
-    public static void SafeCopyDirectory(string source, string destination, bool anyFileType = false)
+    public static Result<WdiFailure> SafeCopyDirectory(string source, string destination, bool anyFileType = false) => Attempt.Run(() =>
     {
-        string root = Canonicalize(destination, "output path");
-        if (HasReparsePoint(root)) throw new WdiException(WdiError.PolicyDenied, "The output path contains a symbolic link or junction");   // before anything is created
+        if (!Canonicalize(destination, "output path").TryGetValue(out string? root, out WdiFailure? badPath)) return badPath;
+        if (RequireNoLinks(root, "The output path").TryGetError(out WdiFailure? link)) return link;   // before anything is created
         Directory.CreateDirectory(root);
-        string rootFinal = FinalDirectoryPath(root);
-        CheckRootRules(rootFinal);            // the REAL root must still satisfy the rules (a junction swapped in after validation is caught here)
+        if (!FinalDirectoryPath(root).TryGetValue(out string? rootFinal, out WdiFailure? unresolved)) return unresolved;
+        // The REAL root must still satisfy the rules (a junction swapped in after validation is caught here).
+        if (CheckRootRules(rootFinal).TryGetError(out WdiFailure? refused)) return refused;
 
         foreach (string file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
         {
@@ -194,23 +210,23 @@ public static partial class Security
 
             string target = Path.Combine(root, Path.GetRelativePath(source, file));
             string dir = Path.GetDirectoryName(target)!;
-            CreateDirectoriesInside(root, rootFinal, dir);
-            if (!InsideOrSame(FinalDirectoryPath(dir), rootFinal))
-                throw new WdiException(WdiError.PolicyDenied, $"'{dir}' resolves outside the output folder (a link was planted); copy aborted");
+            if (CreateDirectoriesInside(root, rootFinal, dir).TryGetError(out WdiFailure? noDirectory)) return noDirectory;
+            if (RequireDirectoryInside(dir, rootFinal, $"'{dir}' resolves outside the output folder (a link was planted); copy aborted").TryGetError(out WdiFailure? outside))
+                return outside;
 
-            using (FileStream fs = CreateVerifiedFile(target, rootFinal, "copy"))
-            {
-                using FileStream src = File.OpenRead(file);
-                src.CopyTo(fs);
-            }
+            if (!CreateVerifiedFile(target, rootFinal, "copy").TryGetValue(out FileStream? created, out WdiFailure? notCreated)) return notCreated;
+            using FileStream fs = created;
+            using FileStream src = File.OpenRead(file);
+            src.CopyTo(fs);
         }
-    }
+        return Result.Ok<WdiFailure>();
+    });
 
     /// <summary>
     /// Creates a per-run staging directory under <c>%ProgramData%\PlugForge\staging</c> that only SYSTEM and Administrators can
     /// enter (the ACL is applied at creation, so there is no window in which a user could plant files).
     /// </summary>
-    public static string CreateAdminStagingDirectory()
+    public static Result<string, WdiFailure> CreateAdminStagingDirectory() => Attempt.Run<string>(() =>
     {
         string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PlugForge", "staging");
         DirectorySecurity Protected()
@@ -223,21 +239,22 @@ public static partial class Security
             sec.AddAccessRule(new FileSystemAccessRule(Admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
             return sec;
         }
-        // Never trust a pre-existing folder: ProgramDataPlugForge may have been created by an unprivileged process before `harden`, and
+        // Never trust a pre-existing folder: %ProgramData%\PlugForge may have been created by an unprivileged process before `harden`, and
         // a user who can rename entries in the parent could swap the staging directory between signing steps.
         string parent = Path.GetDirectoryName(root)!;
         if (!Directory.Exists(parent) || !IsAdminOnlyWritable(parent))
         {
             OperationResult hardened = ElevatedRunner.Harden();
             if (!hardened.Success || !IsAdminOnlyWritable(parent))
-                throw new WdiException(WdiError.Access, $"'{parent}' is writable by non-administrators; run `plugforge harden` from an elevated prompt first");
+                return new WdiFailure(WdiError.Access, $"'{parent}' is writable by non-administrators; run `plugforge harden` from an elevated prompt first"
+                                                       + (hardened.Success ? "" : $" ({hardened.Message})"));
         }
         if (Directory.Exists(root) && !IsAdminOnlyWritable(root)) Directory.Delete(root, recursive: true);
         if (!Directory.Exists(root)) new DirectoryInfo(root).Create(Protected());
         string dir = Path.Combine(root, Guid.NewGuid().ToString("N"));
         new DirectoryInfo(dir).Create(Protected());
         return dir;
-    }
+    });
 
     private const FileSystemRights AncestorRisk =
         FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
@@ -289,20 +306,37 @@ public static partial class Security
         return true;
     }
 
-    /// <summary>True if the path, or any existing ancestor, is a symlink / junction / mount point.</summary>
-    public static bool HasReparsePoint(string path)
+    /// <summary>
+    /// Whether the path, or any existing ancestor, is a symlink / junction / mount point. A part that does not exist yet cannot be a link;
+    /// a part that exists but cannot be examined is a failure, not a "no".
+    /// </summary>
+    public static Result<bool, WdiFailure> ContainsLink(string path)
     {
-        string? current = Path.GetFullPath(path);
+        if (!Attempt.Get(() => Path.GetFullPath(path)).TryGetValue(out string? current, out WdiFailure? invalid)) return invalid;
         while (!string.IsNullOrEmpty(current))
         {
-            try
+            string part = current;
+            if (Attempt.Get(() => File.GetAttributes(part)).TryGetValue(out FileAttributes attributes, out WdiFailure? f))
             {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+                if ((attributes & FileAttributes.ReparsePoint) != 0) return true;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* does not exist yet */ }
-            current = Path.GetDirectoryName(current);
+            else if (f.Error != WdiError.NotFound)
+            {
+                return f.While($"cannot check whether '{part}' is a link");
+            }
+            current = Path.GetDirectoryName(part);
         }
         return false;
+    }
+
+    /// <summary>True if the path contains a link, or if that cannot be ruled out (fail closed).</summary>
+    public static bool HasReparsePoint(string path) => ContainsLink(path).Recover(_ => true);
+
+    /// <summary>Fails when <paramref name="path"/> contains a link, or when that cannot be ruled out.</summary>
+    private static Result<WdiFailure> RequireNoLinks(string path, string subject)
+    {
+        if (!ContainsLink(path).TryGetValue(out bool linked, out WdiFailure? unknown)) return unknown with { Error = WdiError.PolicyDenied };
+        return Result.FromCondition(!linked, new WdiFailure(WdiError.PolicyDenied, $"{subject} contains a symbolic link or junction"));
     }
 
     // ---- path policy --------------------------------------------------------------------------------------------------
@@ -340,18 +374,16 @@ public static partial class Security
     /// <summary>
     /// Canonical form used for every policy comparison: absolute, no device/UNC prefixes (<c>\\?\</c>, <c>\\.\</c>, <c>\\server</c>),
     /// no alternate data streams, and 8.3 short names expanded (so <c>C:\PROGRA~1</c> cannot dodge a protected-root check).
-    /// Throws <see cref="WdiException"/> for forms that are never legitimate here.
+    /// Fails for forms that are never legitimate here.
     /// </summary>
-    public static string Canonicalize(string path, string what)
+    public static Result<string, WdiFailure> Canonicalize(string path, string what)
     {
-        string full;
-        try { full = Path.GetFullPath(path); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
-        { throw new WdiException(WdiError.InvalidParam, $"{what}: not a valid path ({ex.GetType().Name})"); }
+        if (!Attempt.Get(() => Path.GetFullPath(path)).TryGetValue(out string? full, out WdiFailure? invalid))
+            return new WdiFailure(WdiError.InvalidParam, $"{what}: not a valid path ({invalid.Cause?.GetType().Name})") { Cause = invalid.Cause };
         if (full.StartsWith(@"\\", StringComparison.Ordinal))
-            throw new WdiException(WdiError.PolicyDenied, $"{what}: network, device and extended-length (\\\\...) paths are not allowed");
+            return new WdiFailure(WdiError.PolicyDenied, $"{what}: network, device and extended-length (\\\\...) paths are not allowed");
         if (full.IndexOf(':', 2) >= 0)
-            throw new WdiException(WdiError.PolicyDenied, $"{what}: alternate data streams are not allowed");
+            return new WdiFailure(WdiError.PolicyDenied, $"{what}: alternate data streams are not allowed");
 
         // Expand 8.3 names on the deepest existing ancestor and re-attach the rest.
         string existing = full;
@@ -377,48 +409,52 @@ public static partial class Security
     /// </summary>
     public static readonly AsyncLocal<string?> RequesterProfileRoot = new();
 
-    /// <summary>The profile folder of a user SID (from the ProfileList registry key), or null.</summary>
-    public static string? ProfileRootOf(string sid)
+    /// <summary>The profile folder of a user SID (from the ProfileList registry key).</summary>
+    public static Result<string, WdiFailure> ProfileRootOf(string sid) => Attempt.Run<string>(() =>
     {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid);
-            return key?.GetValue("ProfileImagePath") is string p && p.Length > 0 ? Environment.ExpandEnvironmentVariables(p) : null;
-        }
-        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
-    }
+        using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid);
+        if (key?.GetValue("ProfileImagePath") is string p && p.Length > 0) return Environment.ExpandEnvironmentVariables(p);
+        return new WdiFailure(WdiError.NotFound, $"no profile folder is registered for user {sid}");
+    });
 
     /// <summary>The root checks that apply to a REAL (link-resolved) directory path.</summary>
-    private static void CheckRootRules(string full)
+    private static Result<WdiFailure> CheckRootRules(string full)
     {
         foreach (string root in ProtectedRoots())
             if (!string.IsNullOrEmpty(root) && IsUnder(full, root))
-                throw new WdiException(WdiError.PolicyDenied, $"Writing driver files under '{root}' is not allowed");
+                return new WdiFailure(WdiError.PolicyDenied, $"Writing driver files under '{root}' is not allowed");
+
+        GuardrailPolicy policy = GuardrailPolicy.Current;
+        if (policy.LoadFailure is { } unknownPolicy) return unknownPolicy;
 
         // Optional allow-list (recommended for the SYSTEM runner): only these roots may receive driver files.
-        string[] allowed = GuardrailPolicy.Current.AllowedOutputRoots;
-        if (allowed.Length > 0)
+        if (policy.AllowedOutputRoots.Length > 0)
         {
-            if (!allowed.Any(r => !string.IsNullOrWhiteSpace(r) && IsUnder(full, Canonicalize(r, "allowed output root"))))
-                throw new WdiException(WdiError.PolicyDenied, $"Output path '{full}' is not under any folder in the policy's allowedOutputRoots");
+            foreach (string r in policy.AllowedOutputRoots.Where(r => !string.IsNullOrWhiteSpace(r)))
+            {
+                if (!Canonicalize(r, "allowed output root").TryGetValue(out string? root, out WdiFailure? badRoot)) return badRoot;
+                if (IsUnder(full, root)) return Result.Ok<WdiFailure>();
+            }
+            return new WdiFailure(WdiError.PolicyDenied, $"Output path '{full}' is not under any folder in the policy's allowedOutputRoots");
         }
-        else if (RequesterProfileRoot.Value is { } profile)
+        if (RequesterProfileRoot.Value is { } profile)
         {
             // null = not serving a runner request. An empty value means "serving a request but the profile is unknown": fail CLOSED.
             if (profile.Length == 0)
-                throw new WdiException(WdiError.PolicyDenied, "The requesting user's profile folder could not be determined; set allowedOutputRoots in the policy to allow output folders");
-            if (!IsUnder(full, Canonicalize(profile, "profile")))
-                throw new WdiException(WdiError.PolicyDenied, $"Output path '{full}' is outside the requesting user's profile ('{profile}'); set allowedOutputRoots in the policy to allow other folders");
+                return new WdiFailure(WdiError.PolicyDenied, "The requesting user's profile folder could not be determined; set allowedOutputRoots in the policy to allow output folders");
+            if (!Canonicalize(profile, "profile").TryGetValue(out string? profileRoot, out WdiFailure? badProfile)) return badProfile;
+            if (!IsUnder(full, profileRoot))
+                return new WdiFailure(WdiError.PolicyDenied, $"Output path '{full}' is outside the requesting user's profile ('{profile}'); set allowedOutputRoots in the policy to allow other folders");
         }
+        return Result.Ok<WdiFailure>();
     }
 
     /// <summary>Validates a directory PlugForge is about to write driver files into (possibly as administrator).</summary>
-    public static void ValidateOutputDirectory(string path)
+    public static Result<WdiFailure> ValidateOutputDirectory(string path)
     {
-        string full = Canonicalize(path, "output path");
-        CheckRootRules(full);
-        if (HasReparsePoint(full))
-            throw new WdiException(WdiError.PolicyDenied, "The output path contains a symbolic link or junction");
+        if (!Canonicalize(path, "output path").TryGetValue(out string? full, out WdiFailure? badPath)) return badPath;
+        if (CheckRootRules(full).TryGetError(out WdiFailure? refused)) return refused;
+        return RequireNoLinks(full, "The output path");
     }
 
     /// <summary>
@@ -427,28 +463,28 @@ public static partial class Security
     /// existing file is replaced only after its real path is confirmed inside), and the new file's real path is checked before any
     /// content is written.
     /// </summary>
-    public static void SafeWriteFile(string path, byte[] content)
+    public static Result<WdiFailure> SafeWriteFile(string path, byte[] content) => Attempt.Run(() =>
     {
-        string full = Canonicalize(path, "output file");
+        if (!Canonicalize(path, "output file").TryGetValue(out string? full, out WdiFailure? badPath)) return badPath;
         string dir = Path.GetDirectoryName(full)!;
-        if (HasReparsePoint(dir)) throw new WdiException(WdiError.PolicyDenied, "The output path contains a symbolic link or junction");
+        if (RequireNoLinks(dir, "The output path").TryGetError(out WdiFailure? link)) return link;
         Directory.CreateDirectory(dir);
-        string dirFinal = FinalDirectoryPath(dir);
-        CheckRootRules(dirFinal);
+        if (!FinalDirectoryPath(dir).TryGetValue(out string? dirFinal, out WdiFailure? unresolved)) return unresolved;
+        if (CheckRootRules(dirFinal).TryGetError(out WdiFailure? refused)) return refused;
 
-        string name = Path.GetFileName(full);
-        string target = Path.Combine(dirFinal, name);
-        using FileStream fs = CreateVerifiedFile(target, dirFinal, "write");
+        string target = Path.Combine(dirFinal, Path.GetFileName(full));
+        if (!CreateVerifiedFile(target, dirFinal, "write").TryGetValue(out FileStream? created, out WdiFailure? notCreated)) return notCreated;
+        using FileStream fs = created;
         fs.Write(content);
-    }
+        return Result.Ok<WdiFailure>();
+    });
 
 
     /// <summary>Validates a directory/file PlugForge will read driver material from.</summary>
-    public static void ValidateInputPath(string path, string what)
+    public static Result<WdiFailure> ValidateInputPath(string path, string what)
     {
-        string full = Canonicalize(path, what);
-        if (HasReparsePoint(full))
-            throw new WdiException(WdiError.PolicyDenied, $"{what}: the path contains a symbolic link or junction");
+        if (!Canonicalize(path, what).TryGetValue(out string? full, out WdiFailure? badPath)) return badPath;
+        return RequireNoLinks(full, $"{what}: the path");
     }
 
     private static bool IsUnder(string path, string root)
@@ -470,26 +506,26 @@ public static partial class Security
     [GeneratedRegex(@"^[A-Za-z0-9_.\- ]{1,64}\.inf$")]
     private static partial Regex InfNameRegex();
 
-    public static string RequireGuid(string guid) =>
-        GuidRegex().IsMatch(guid.Trim()) ? guid.Trim() : throw new WdiException(WdiError.InvalidParam, "Device interface GUID must look like {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}");
+    private static Result<string, WdiFailure> Valid(bool ok, string value, string otherwise) =>
+        Result.FromCondition(ok, value, new WdiFailure(WdiError.InvalidParam, otherwise));
 
-    public static string RequireHardwareId(string id) =>
-        HardwareIdRegex().IsMatch(id.Trim()) ? id.Trim().ToUpperInvariant() : throw new WdiException(WdiError.InvalidParam,
+    public static Result<string, WdiFailure> RequireGuid(string guid) =>
+        Valid(GuidRegex().IsMatch(guid.Trim()), guid.Trim(), "Device interface GUID must look like {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}");
+
+    public static Result<string, WdiFailure> RequireHardwareId(string id) =>
+        Valid(HardwareIdRegex().IsMatch(id.Trim()), id.Trim().ToUpperInvariant(),
             "Hardware id must look like VID_xxxx&PID_xxxx[&REV_xxxx][&MI_xx] (or MS_COMP_<name>)");
 
-    /// <summary>Custom certificate subjects must carry our autogenerated marker, so they can never name a real CA.</summary>
     /// <summary>True when the subject has the shape we generate (and nothing else).</summary>
     public static bool IsOurCertificateSubject(string subject) => CertSubjectRegex().IsMatch(subject.Trim());
 
-    public static string RequireCertSubject(string subject) =>
-        CertSubjectRegex().IsMatch(subject.Trim()) ? subject.Trim() : throw new WdiException(WdiError.InvalidParam,
-            "Certificate subject must look like CN=<text> (PlugForge autogenerated)");
+    /// <summary>Custom certificate subjects must carry our autogenerated marker, so they can never name a real CA.</summary>
+    public static Result<string, WdiFailure> RequireCertSubject(string subject) =>
+        Valid(CertSubjectRegex().IsMatch(subject.Trim()), subject.Trim(), "Certificate subject must look like CN=<text> (PlugForge autogenerated)");
 
-    public static string RequireInfName(string name)
-    {
-        string file = Path.GetFileName(name);
-        return string.Equals(file, name, StringComparison.Ordinal) && InfNameRegex().IsMatch(file) ? file : throw new WdiException(WdiError.InvalidParam, "inf name must be a simple file name ending in .inf (no directories)");
-    }
+    public static Result<string, WdiFailure> RequireInfName(string name) =>
+        Valid(string.Equals(Path.GetFileName(name), name, StringComparison.Ordinal) && InfNameRegex().IsMatch(name), name,
+            "inf name must be a simple file name ending in .inf (no directories)");
 
     /// <summary>Text that goes into an INF [Strings] value: no control characters, no line breaks, bounded length, quotes doubled.</summary>
     public static string SanitizeInfText(string value, int maxLength = 200)

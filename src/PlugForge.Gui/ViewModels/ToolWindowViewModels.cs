@@ -61,7 +61,7 @@ public sealed partial class DriverStoreViewModel : ObservableObject
             OperationResult r = await Task.Run(() => PlugForgeOperations.Drivers(null, null, own, _logger));
             _all = r.Data as IReadOnlyList<DriverPackage> ?? [];
             ApplyFilter();
-            Status = r.Success ? $"{Packages.Count} of {_all.Count} package(s) shown." : $"{r.Error}: {r.Message}";
+            Status = r.Success ? $"Showing {Packages.Count} of {r.Message}." : $"{r.Error}: {r.Message}";     // the message also names packages that could not be read
         }
         finally { IsBusy = false; }
     }
@@ -127,6 +127,7 @@ public sealed partial class UsbTreeViewModel : ObservableObject
     public bool HasNodes => Roots.Count > 0;
     [ObservableProperty] private string _status = "";
     [ObservableProperty] private bool _isBusy;
+    [ObservableProperty] private string _emptyTitle = "No USB devices found";
 
     public bool CanRefresh => !IsBusy;
 
@@ -139,18 +140,20 @@ public sealed partial class UsbTreeViewModel : ObservableObject
         Status = "Building the USB tree...";
         try
         {
-            IReadOnlyList<UsbTreeNode> roots = await Task.Run(() => UsbTree.Build());
+            Result<IReadOnlyList<UsbTreeNode>, WdiFailure> built = await Task.Run(() => UsbTree.Build(_logger));
             Roots.Clear();
+            EmptyTitle = built.IsOk ? "No USB devices found" : "The USB tree could not be read";
+            if (!built.TryGetValue(out IReadOnlyList<UsbTreeNode>? roots, out WdiFailure? failed))
+            {
+                _logger.LogError("{Message}", failed.Message);
+                Status = failed.ToString();
+                return;
+            }
             foreach (UsbTreeNode n in roots) Roots.Add(n);
             int total = 0;
             void Count(UsbTreeNode n) { total++; foreach (UsbTreeNode c in n.Children) Count(c); }
             foreach (UsbTreeNode n in roots) Count(n);
             Status = $"{roots.Count} root{(roots.Count == 1 ? "" : "s")}, {total} node{(total == 1 ? "" : "s")}.";
-        }
-        catch (WdiException ex)
-        {
-            Roots.Clear();
-            Status = $"{ex.Error}: {ex.Message}";
         }
         finally { IsBusy = false; }
     }

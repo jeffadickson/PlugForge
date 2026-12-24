@@ -33,35 +33,13 @@ internal static class Cli
 
         string? file = LogFile ?? Environment.GetEnvironmentVariable("PLUGFORGE_LOG_FILE");
         if (string.IsNullOrWhiteSpace(file)) return console;
-        try
-        {
-            ILogger fileLogger = new FileLoggerProvider(file, LogLevel.Debug).CreateLogger("plugforge");
+        if (Attempt.Get(() => new FileLoggerProvider(file, LogLevel.Debug).CreateLogger("plugforge")).TryGetValue(out ILogger? fileLogger, out WdiFailure? noFile))
             return new CompositeLogger(console, fileLogger);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Console.Error.WriteLine($"warning: cannot open log file '{file}': {ex.Message}");
-            return console;
-        }
+        Console.Error.WriteLine($"warning: cannot open log file '{file}': {noFile.Message}");
+        return console;
     }
 
     // ---- error handling -----------------------------------------------------------------------------------------------
-    /// <summary>
-    /// Maps any exception to a libwdi-style error and a one-line message. Only exceptions an operator can cause (bad files,
-    /// bad JSON, bad arguments, permissions) get a specific code; anything else is reported as Other without a stack trace
-    /// (use --log-level Debug to see it).
-    /// </summary>
-    public static (WdiError Error, string Message) Describe(Exception ex) => ex switch
-    {
-        WdiException w => (w.Error, w.Message),
-        FileNotFoundException or DirectoryNotFoundException => (WdiError.NotFound, ex.Message),
-        UnauthorizedAccessException => (WdiError.Access, ex.Message),
-        IOException => (WdiError.Io, ex.Message),
-        JsonException or FormatException or ArgumentException or InvalidOperationException => (WdiError.InvalidParam, ex.Message),
-        OperationCanceledException => (WdiError.Interrupted, "Cancelled"),
-        _ => (WdiError.Other, ex.GetType().Name + ": " + ex.Message),
-    };
-
     /// <summary>True when the command line asked for JSON output (used where no parse result is available yet).</summary>
     public static bool WantsJson(IEnumerable<string> args) => args.Any(a => a == "--json");
 
@@ -75,17 +53,21 @@ internal static class Cli
         return Math.Abs((int)error);
     }
 
-    public static int Fail(bool json, Exception ex)
-    {
-        (WdiError error, string message) = Describe(ex);
-        return Fail(json, error, message);
-    }
+    public static int Fail(bool json, WdiFailure f) => Fail(json, f.Error, f.Message);
 
-    /// <summary>Runs a command body that does its own printing, converting any exception into a clean error.</summary>
-    public static int Guard(bool json, Func<int> body)
+    /// <summary>JSON commands given inline, in a file, or on stdin (no file, or <c>-</c>).</summary>
+    public static Result<string, WdiFailure> ReadCommands(string? inline, string? file) =>
+        inline is not null ? inline
+        : file is null or "-" ? Attempt.Get("cannot read commands from stdin", Console.In.ReadToEnd)
+        : Attempt.Get(() => File.ReadAllText(file));
+
+    /// <summary>Prints the JSON envelope of <c>run</c> / <c>elevated run</c>, or the failure in the same shape, and returns the exit code.</summary>
+    public static int PrintEnvelope(Result<string, WdiFailure> envelope)
     {
-        try { return body(); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return Fail(json, ex); }
+        if (!envelope.TryGetValue(out string? text, out WdiFailure? failed)) return Fail(json: true, failed);
+        Console.WriteLine(text);
+        return Attempt.Get("the reply is not valid JSON", () => { using JsonDocument doc = JsonDocument.Parse(text); return ExitCodeOf(doc.RootElement); })
+            .Match(code => code, f => { Console.Error.WriteLine(f); return Math.Abs((int)f.Error); });
     }
 
     // ---- execution ----------------------------------------------------------------------------------------------------
@@ -93,13 +75,7 @@ internal static class Cli
     public static int Execute(ParseResult pr, Option<bool> jsonOption, Func<OperationResult> body)
     {
         bool json = pr.GetValue(jsonOption);
-        OperationResult r;
-        try { r = body(); }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            (WdiError e, string m) = Describe(ex);
-            r = OperationResult.Fail(e, m);
-        }
+        OperationResult r = Attempt.Operation(body);
 
         if (json)
         {

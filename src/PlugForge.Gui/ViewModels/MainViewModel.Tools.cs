@@ -117,7 +117,7 @@ public sealed partial class MainViewModel
         StatusText = title + "...";
         try
         {
-            OperationResult preview = await Task.Run(() => operation(true));
+            OperationResult preview = await Task.Run(() => Attempt.Operation(() => operation(true)));
             if (!preview.Success)
             {
                 Report(preview);
@@ -128,7 +128,7 @@ public sealed partial class MainViewModel
                 StatusText = "Cancelled.";
                 return;
             }
-            OperationResult result = await Task.Run(() => operation(false));
+            OperationResult result = await Task.Run(() => Attempt.Operation(() => operation(false)));
             Report(result);
         }
         finally { IsBusy = false; }
@@ -181,35 +181,32 @@ public sealed partial class MainViewModel
         if (PickOpenFile is null) return;
         string? path = await PickOpenFile("Load preset device (zadig_preset.cfg)", ["*.cfg", "*.ini", "*.txt"]);
         if (string.IsNullOrEmpty(path)) return;
-        try
-        {
-            Preset p = IniFiles.LoadPreset(path);
-            if (p.Vid is null || p.Pid is null)
-            {
-                StatusText = "Preset has no VID/PID.";
-                _logger.Error($"Preset '{path}' has no usable VID/PID in its [device] section.");
-                return;
-            }
-            // "Create device" style: a synthetic device that is not plugged in; the driver gets staged for the next connection.
-            _presetDevice = new UsbDevice
-            {
-                Vid = p.Vid.Value,
-                Pid = p.Pid.Value,
-                IsComposite = p.Mi is not null,
-                Mi = p.Mi ?? 0,
-                Description = string.IsNullOrWhiteSpace(p.Description) ? $"USB Device {p.Vid:X4}:{p.Pid:X4}" : p.Description!,
-            };
-            _presetGuid = p.Guid;
-            Devices.Insert(0, _presetDevice);
-            SelectedDevice = _presetDevice;
-            StatusText = $"Preset loaded: {_presetDevice.Description}";
-            _logger.Info($"Preset loaded from {path}");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        if (!IniFiles.LoadPreset(path).TryGetValue(out Preset? p, out WdiFailure? unreadable))
         {
             StatusText = "Could not read preset.";
-            _logger.Error(ex.Message);
+            _logger.Error(unreadable.Message);
+            return;
         }
+        if (p.Vid is null || p.Pid is null)
+        {
+            StatusText = "Preset has no VID/PID.";
+            _logger.Error($"Preset '{path}' has no usable VID/PID in its [device] section.");
+            return;
+        }
+        // "Create device" style: a synthetic device that is not plugged in; the driver gets staged for the next connection.
+        _presetDevice = new UsbDevice
+        {
+            Vid = p.Vid.Value,
+            Pid = p.Pid.Value,
+            IsComposite = p.Mi is not null,
+            Mi = p.Mi ?? 0,
+            Description = string.IsNullOrWhiteSpace(p.Description) ? $"USB Device {p.Vid:X4}:{p.Pid:X4}" : p.Description!,
+        };
+        _presetGuid = p.Guid;
+        Devices.Insert(0, _presetDevice);
+        SelectedDevice = _presetDevice;
+        StatusText = $"Preset loaded: {_presetDevice.Description}";
+        _logger.Info($"Preset loaded from {path}");
     }
 
     [RelayCommand(CanExecute = nameof(NotBusy))]
@@ -218,22 +215,19 @@ public sealed partial class MainViewModel
         if (PickOpenFile is null) return;
         string? path = await PickOpenFile("Load zadig.ini", ["*.ini"]);
         if (string.IsNullOrEmpty(path)) return;
-        try
-        {
-            ZadigIni ini = IniFiles.LoadIni(path);
-            AdvancedMode = ini.AdvancedMode;
-            IgnoreHubs = !ini.IncludeHubs;
-            _trimWhitespace = ini.TrimWhitespaces;
-            if (ini.DefaultDriver is { } idx && idx >= 0 && idx < DriverChoices.Count) SelectedDriver = DriverChoices[idx];
-            ListAll = ini.ListAll;      // triggers a rescan with the new options
-            StatusText = "Loaded " + Path.GetFileName(path);
-            _logger.Info($"Loaded settings from {path}");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WdiException)
+        if (!IniFiles.LoadIni(path).TryGetValue(out ZadigIni? ini, out WdiFailure? unreadable))
         {
             StatusText = "Could not read ini file.";
-            _logger.Error(ex.Message);
+            _logger.Error(unreadable.Message);
+            return;
         }
+        AdvancedMode = ini.AdvancedMode;
+        IgnoreHubs = !ini.IncludeHubs;
+        _trimWhitespace = ini.TrimWhitespaces;
+        if (ini.DefaultDriver is { } idx && idx >= 0 && idx < DriverChoices.Count) SelectedDriver = DriverChoices[idx];
+        ListAll = ini.ListAll;      // triggers a rescan with the new options
+        StatusText = "Loaded " + Path.GetFileName(path);
+        _logger.Info($"Loaded settings from {path}");
     }
 
     // ---- secondary windows -------------------------------------------------------------------------------------------

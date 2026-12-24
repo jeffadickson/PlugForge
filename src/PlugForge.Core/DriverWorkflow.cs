@@ -21,21 +21,23 @@ public static class DriverWorkflow
     /// When elevated, the package is ALWAYS built and signed in an administrator-only staging directory, never directly in
     /// a user-writable location, so no unprivileged process can swap the INF or binaries between hashing and signing; a
     /// caller-supplied <paramref name="workDirectory"/> receives a copy afterwards.
-    /// Prepare errors are thrown as <see cref="WdiException"/>; install errors are reported in the result.
+    /// A failure means nothing was installed; what Windows made of a prepared package is in the result.
     /// </summary>
-    public static WorkflowResult PrepareAndInstall(UsbDevice device, PrepareOptions prepare, InstallOptions? install = null,
-        string? workDirectory = null, bool keepFiles = false, string infName = DefaultInfName, ILogger? logger = null)
+    public static Result<WorkflowResult, WdiFailure> PrepareAndInstall(UsbDevice device, PrepareOptions prepare, InstallOptions? install = null,
+        string? workDirectory = null, bool keepFiles = false, string infName = DefaultInfName, ILogger? logger = null) => Attempt.Run<WorkflowResult>(() =>
     {
         logger ??= NullLogger.Instance;
+        // A folder that may not receive the copy is refused before anything is installed, not discovered afterwards.
+        if (workDirectory is not null && Security.ValidateOutputDirectory(workDirectory).TryGetError(out WdiFailure? badTarget)) return badTarget;
+
         bool elevated = SystemInfo.IsElevated();
-        string stage = elevated
-            ? Security.CreateAdminStagingDirectory()
-            : (workDirectory ?? Path.Combine(Path.GetTempPath(), "PlugForge", Guid.NewGuid().ToString("N")));
+        string? stage = workDirectory ?? Path.Combine(Path.GetTempPath(), "PlugForge", Guid.NewGuid().ToString("N"));
+        if (elevated && !Security.CreateAdminStagingDirectory().TryGetValue(out stage, out WdiFailure? noStage)) return noStage;
         bool stageIsOurs = elevated || workDirectory is null;
 
         try
         {
-            PrepareResult prepared = DriverPackager.Prepare(device, stage, infName, prepare, logger);
+            if (!DriverPackager.Prepare(device, stage, infName, prepare, logger).TryGetValue(out PrepareResult? prepared, out WdiFailure? notPrepared)) return notPrepared;
             InstallOptions io = (install ?? new InstallOptions()) with
             {
                 DriverPackDirectory = install?.DriverPackDirectory ?? prepare.DriverPackDirectory,
@@ -46,26 +48,24 @@ public static class DriverWorkflow
             if (workDirectory is not null || keepFiles)
             {
                 string target = workDirectory ?? Path.Combine(Path.GetTempPath(), "PlugForge", "kept-" + Guid.NewGuid().ToString("N"));
-                if (!string.Equals(Path.GetFullPath(target), Path.GetFullPath(stage), StringComparison.OrdinalIgnoreCase))
+                Result<WdiFailure> copy = string.Equals(Path.GetFullPath(target), Path.GetFullPath(stage), StringComparison.OrdinalIgnoreCase)
+                    ? Result.Ok<WdiFailure>()
+                    : Security.ValidateOutputDirectory(target).Bind(() => Security.SafeCopyDirectory(stage, target));
+                if (copy.TryGetError(out WdiFailure? notKept))
                 {
-                    Security.ValidateOutputDirectory(target);
-                    CopyDirectory(stage, target);
+                    // Windows has already acted on the package: failing to keep a copy must not turn the install into a failure.
+                    notKept = notKept.While("the driver package copy was not kept");
+                    notKept.Log(logger, LogLevel.Warning);
+                    prepared = prepared with { Warnings = [.. prepared.Warnings, notKept.Message] };
                 }
-                kept = target;
+                else kept = target;
             }
             return new WorkflowResult(prepared, installed, kept ?? stage, kept is not null);
         }
         finally
         {
             if (stageIsOurs && !(keepFiles && !elevated))
-            {
-                try { Directory.Delete(stage, recursive: true); }
-                catch (IOException ex) { logger.LogDebug("Could not remove staging directory '{Dir}': {Message}", stage, ex.Message); }
-                catch (UnauthorizedAccessException ex) { logger.LogDebug("Could not remove staging directory '{Dir}': {Message}", stage, ex.Message); }
-            }
+                Attempt.RemoveTemporaryDirectory(stage, logger);
         }
-    }
-
-    /// <summary>Copies a package into a folder that may be user-writable, without following planted links (see <see cref="Security.SafeCopyDirectory"/>).</summary>
-    internal static void CopyDirectory(string source, string destination) => Security.SafeCopyDirectory(source, destination);
+    });
 }

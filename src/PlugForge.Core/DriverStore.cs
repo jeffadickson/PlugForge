@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
@@ -16,6 +15,9 @@ public sealed record DriverPackage(
     /// <summary>True for packages created by PlugForge / libwdi (recognised from the INF itself, not just the provider name).</summary>
     public bool GeneratedByUs { get; init; }
 }
+
+/// <summary>The packages that could be read, plus one entry per package that could not (or not completely), so a partial list always says so.</summary>
+public sealed record DriverStoreListing(IReadOnlyList<DriverPackage> Packages, IReadOnlyList<WdiFailure> Problems);
 
 /// <summary>
 /// Driver store inspection (what DriverStore Explorer / <c>pnputil /enum-drivers</c> show). The published INFs are read
@@ -35,38 +37,57 @@ public static partial class DriverStore
     public static bool IsValidPublishedName(string name) => PublishedNameRegex().IsMatch(name);
 
     /// <summary>Lists published driver packages, optionally filtered by class name / provider substring.</summary>
-    public static IReadOnlyList<DriverPackage> List(string? classFilter = null, string? providerFilter = null,
+    public static Result<DriverStoreListing, WdiFailure> List(string? classFilter = null, string? providerFilter = null,
         IReadOnlyList<UsbDevice>? devices = null, string? infDirectory = null)
     {
         string dir = infDirectory ?? InfDirectory;
+        if (!PublishedNames(dir).TryGetValue(out IReadOnlyList<string>? names, out WdiFailure? notListed)) return notListed;
+
         var result = new List<DriverPackage>();
-        if (!Directory.Exists(dir)) return result;
-
-        foreach (string file in Directory.EnumerateFiles(dir, "oem*.inf"))
+        var problems = new List<WdiFailure>();
+        foreach (string name in names)
         {
-            string name = Path.GetFileName(file);
-            if (!IsValidPublishedName(name)) continue;
-            InfInfo info;
-            try { info = ParseInf(ReadInfText(file)); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            if (classFilter is not null && !string.Equals(info.ClassName, classFilter, StringComparison.OrdinalIgnoreCase)) continue;
-            if (providerFilter is not null && info.Provider?.Contains(providerFilter, StringComparison.OrdinalIgnoreCase) != true) continue;
-
-            string[] users = devices is null ? [] : devices
-                .Where(d => string.Equals(d.DriverInfPath, name, StringComparison.OrdinalIgnoreCase))
-                .Select(d => $"{d.VidPid} {d.Description}").ToArray();
-            result.Add(new DriverPackage(name, info.Provider, info.ClassName, info.Date, info.Version, info.Catalog, users) { MatchIds = info.MatchIds, GeneratedByUs = info.GeneratedByUs || (info.LooksLikeOurs && CatalogSignedByUs(name)) });
+            if (!Read(dir, name, devices, problems).TryGetValue(out DriverPackage? p, out WdiFailure? unreadable)) { problems.Add(unreadable); continue; }
+            if (classFilter is not null && !string.Equals(p.ClassName, classFilter, StringComparison.OrdinalIgnoreCase)) continue;
+            if (providerFilter is not null && p.Provider?.Contains(providerFilter, StringComparison.OrdinalIgnoreCase) != true) continue;
+            result.Add(p);
         }
-        return result.OrderBy(p => p.PublishedName.Length).ThenBy(p => p.PublishedName, StringComparer.OrdinalIgnoreCase).ToList();
+        return new DriverStoreListing(
+            result.OrderBy(p => p.PublishedName.Length).ThenBy(p => p.PublishedName, StringComparer.OrdinalIgnoreCase).ToList(), problems);
     }
 
-    /// <summary>Parses one published package; null if it does not exist.</summary>
-    public static DriverPackage? Get(string publishedName, IReadOnlyList<UsbDevice>? devices = null, string? infDirectory = null) =>
-        IsValidPublishedName(publishedName)
-            ? List(devices: devices, infDirectory: infDirectory).FirstOrDefault(p => string.Equals(p.PublishedName, publishedName, StringComparison.OrdinalIgnoreCase))
-            : null;
+    /// <summary>The names of every published package, whether or not its INF can be read.</summary>
+    public static Result<IReadOnlyList<string>, WdiFailure> PublishedNames(string? infDirectory = null)
+    {
+        string dir = infDirectory ?? InfDirectory;
+        return Attempt.Get<IReadOnlyList<string>>($"cannot list the driver packages in '{dir}'", () => Directory.Exists(dir)
+            ? Directory.EnumerateFiles(dir, "oem*.inf").Select(f => Path.GetFileName(f)).Where(IsValidPublishedName).ToList()
+            : []);
+    }
+
+    private static Result<DriverPackage, WdiFailure> Read(string dir, string name, IReadOnlyList<UsbDevice>? devices, List<WdiFailure> problems)
+    {
+        if (!Attempt.Get($"{name} cannot be read", () => ParseInf(ReadInfText(Path.Combine(dir, name)))).TryGetValue(out InfInfo? info, out WdiFailure? unreadable))
+            return unreadable;
+        string[] users = devices is null ? [] : devices
+            .Where(d => string.Equals(d.DriverInfPath, name, StringComparison.OrdinalIgnoreCase))
+            .Select(d => $"{d.VidPid} {d.Description}").ToArray();
+        bool ours = info.GeneratedByUs;
+        if (!ours && info.LooksLikeOurs && !CatalogSignedByUs(name).TryGetValue(out ours, out WdiFailure? unproven))
+            problems.Add(unproven.While($"{name} is treated as another vendor's package because its catalog could not be checked"));
+        return new DriverPackage(name, info.Provider, info.ClassName, info.Date, info.Version, info.Catalog, users) { MatchIds = info.MatchIds, GeneratedByUs = ours };
+    }
+
+    /// <summary>Parses one published package. A package that does not exist is a <see cref="WdiError.NotFound"/> failure.</summary>
+    public static Result<DriverPackage, WdiFailure> Get(string publishedName, IReadOnlyList<UsbDevice>? devices = null, string? infDirectory = null)
+    {
+        string dir = infDirectory ?? InfDirectory;
+        if (!IsValidPublishedName(publishedName) || !File.Exists(Path.Combine(dir, publishedName)))
+            return new WdiFailure(WdiError.NotFound, $"{publishedName} is not in the driver store");
+        var problems = new List<WdiFailure>();
+        // A package that cannot be proven ours is refused by the policy as somebody else's; say why instead of leaving that a riddle.
+        return Read(dir, publishedName, devices, problems).Bind(p => problems.Count == 0 ? Result.Ok<DriverPackage, WdiFailure>(p) : problems[0]);
+    }
 
     /// <summary>True for packages PlugForge / libwdi generated (recognised from the INF content), the only ones removable by default.</summary>
     public static bool IsOwnPackage(DriverPackage package) => package.GeneratedByUs;
@@ -76,24 +97,23 @@ public static partial class DriverStore
     /// "Created by PlugForge / libwdi" marker). This turns the template heuristic into proof: an INF produced by another libwdi-style
     /// tool is not ours unless our certificate signed it.
     /// </summary>
-    public static bool CatalogSignedByUs(string publishedName)
+    public static Result<bool, WdiFailure> CatalogSignedByUs(string publishedName)
     {
-        try
+        string cat = Path.Combine(Environment.SystemDirectory, "CatRoot", "{F750E6C3-38EE-11D1-85E5-00C04FC295EE}", Path.ChangeExtension(publishedName, ".cat"));
+        if (!File.Exists(cat)) return false;
+        if (!Attempt.Get(() => File.ReadAllBytes(cat)).TryGetValue(out byte[]? bytes, out WdiFailure? unreadable)) return unreadable;
+        return Attempt.Get(() =>
         {
-            string cat = Path.Combine(Environment.SystemDirectory, "CatRoot", "{F750E6C3-38EE-11D1-85E5-00C04FC295EE}", Path.ChangeExtension(publishedName, ".cat"));
-            if (!File.Exists(cat)) return false;
             // The catalog is a PKCS#7 signed message: verify its signature mathematically (not just read the embedded certificate), then
             // require the signer to be one of ours. This is proof against tampering and against other tools; it is not a defence against
             // an attacker who can mint a certificate with our public marker, who gains nothing here beyond removal eligibility.
             var cms = new System.Security.Cryptography.Pkcs.SignedCms();
-            cms.Decode(File.ReadAllBytes(cat));
+            cms.Decode(bytes);
             cms.CheckSignature(verifySignatureOnly: true);
             return cms.SignerInfos.Count > 0 && cms.SignerInfos[0].Certificate is { } signer && Pki.SelfSigner.IsOurCertificate(signer);
-        }
-        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        }).OrElse(f => f.Cause is System.Security.Cryptography.CryptographicException
+            ? Result.Ok<bool, WdiFailure>(false)       // not a valid signature is an answer: not signed by us
+            : f);
     }
 
     /// <summary>True when any of the package's hardware ids names this device (a <c>&amp;REV_xxxx</c> suffix is ignored on both sides).</summary>
@@ -104,18 +124,12 @@ public static partial class DriverStore
         return packageIds.Any(i => string.Equals(Strip(i), target, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static Encoding AnsiEncoding()
+    // A culture without an ANSI code page (Unicode-only locales) falls back to Latin-1: only the display strings of non-ASCII INFs depend on it.
+    private static Encoding AnsiEncoding() => Attempt.Get(() =>
     {
-        try
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
-        {
-            return Encoding.Latin1;
-        }
-    }
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+    }).Recover(Encoding.Latin1);
 
     public static bool IsOwnProvider(string? provider) =>
         provider is not null && OwnProviders.Contains(provider, StringComparer.OrdinalIgnoreCase);
@@ -204,31 +218,18 @@ public static partial class DriverStore
 [SupportedOSPlatform("windows")]
 public static class Pnputil
 {
-    public static (int ExitCode, string Output) Run(params string[] args)
-    {
-        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "pnputil.exe"))
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        foreach (string a in args) psi.ArgumentList.Add(a);     // argument list: no shell, no injection
-        try
-        {
-            using Process p = Process.Start(psi)!;
-            string output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            return (p.ExitCode, output.Trim());
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            return (-1, ex.Message);
-        }
-    }
+    /// <summary>Exit code for "done, and a reboot is required".</summary>
+    public const int RebootRequired = 3010;
 
-    /// <summary>pnputil exit codes: 0 success, 3010 success + reboot required.</summary>
-    public static bool Succeeded(int code) => code is 0 or 3010;
+    /// <summary>
+    /// Runs pnputil. Exit codes 0 and 3010 (reboot required) are success; every other one is a failure that carries the code and what pnputil said,
+    /// so no caller can mistake "it ran" for "it worked".
+    /// </summary>
+    public static Result<ProcessOutput, WdiFailure> Run(params string[] args) =>
+        ProcessRunner.Run(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), args).Bind(Judge);
 
-    internal static string ExitCodeText(int code) => string.Create(CultureInfo.InvariantCulture, $"pnputil exit code {code}");
+    internal static Result<ProcessOutput, WdiFailure> Judge(ProcessOutput p) => p.ExitCode is 0 or RebootRequired
+        ? p
+        : new WdiFailure(p.ExitCode == 5 ? WdiError.NeedsAdmin : WdiError.Other,
+            string.Create(CultureInfo.InvariantCulture, $"pnputil exit code {p.ExitCode}: {p.Output}")) { ExitCode = p.ExitCode };
 }

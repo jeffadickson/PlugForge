@@ -9,6 +9,9 @@ using static PlugForge.Core.Native.NativeMethods;
 
 namespace PlugForge.Core.Pki;
 
+/// <summary>What went into a catalog, and why each listed file that is not in it was left out (Windows rejects such a file at install time).</summary>
+public sealed record CatalogContents(int Hashed, IReadOnlyList<WdiFailure> Skipped);
+
 /// <summary>
 /// Port of libwdi's <c>CreateCat</c>: builds a security catalog (.cat) with the CryptCAT API, listing the SHA-1
 /// Authenticode hashes of the driver package files so the package can be (self-)signed.
@@ -55,15 +58,14 @@ public static class CatalogBuilder
     /// <summary>
     /// Creates <paramref name="catPath"/> with the given hardware id, covering each file of
     /// <paramref name="fileList"/> found (recursively) under <paramref name="searchDirectory"/>.
-    /// Returns the number of file hashes added.
     /// </summary>
-    public static int Create(string catPath, string hardwareId, string searchDirectory, IReadOnlyList<string> fileList,
-        ILogger? logger = null)
+    public static Result<CatalogContents, WdiFailure> Create(string catPath, string hardwareId, string searchDirectory, IReadOnlyList<string> fileList,
+        ILogger? logger = null) => Attempt.Run<CatalogContents>(() =>
     {
         logger ??= NullLogger.Instance;
 
         if (!CryptAcquireContextW(out IntPtr hProv, null, null, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT))
-            throw new WdiException(WdiError.CatMissing, "Unable to acquire crypt context for cat creation: " + ErrorString(Marshal.GetLastWin32Error()));
+            return new WdiFailure(WdiError.CatMissing, "Unable to acquire crypt context for cat creation: " + ErrorString(Marshal.GetLastWin32Error()));
 
         IntPtr hCat = IntPtr.Zero;
         try
@@ -76,65 +78,65 @@ public static class CatalogBuilder
             if (hCat == InvalidHandleValue || hCat == IntPtr.Zero)
             {
                 hCat = IntPtr.Zero;
-                throw new WdiException(WdiError.CatMissing, $"Unable to create file '{catPath}': " + ErrorString(Marshal.GetLastWin32Error()));
+                return new WdiFailure(WdiError.CatMissing, $"Unable to create file '{catPath}': " + ErrorString(Marshal.GetLastWin32Error()));
             }
 
-            PutCatAttr(hCat, "HWID1", hwidLower);
-            PutCatAttr(hCat, "OS", OsAttribute);
+            IntPtr cat = hCat;
+            if (PutCatAttr(cat, "HWID1", hwidLower).Bind(() => PutCatAttr(cat, "OS", OsAttribute)).TryGetError(out WdiFailure? noAttribute)) return noAttribute;
 
             // Hash every listed file that exists in the search tree.
             var wanted = new HashSet<string>(fileList.Select(f => f.ToLowerInvariant()), StringComparer.Ordinal);
             string root = Path.GetFullPath(searchDirectory);
             int added = 0;
+            var skipped = new List<WdiFailure>();
             foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             {
                 string name = Path.GetFileName(file).ToLowerInvariant();
                 if (!wanted.Contains(name)) continue;
-                if (TryAddFileHash(hCat, file, name, logger))
+                if (AddFileHash(hCat, file, name).TryGetError(out WdiFailure? notAdded))
                 {
-                    added++;
-                    logger.LogInformation("added hash for '{File}'", file);
+                    skipped.Add(notAdded.While($"'{name}' is not covered by the catalog"));
+                    continue;
                 }
-                else
-                {
-                    logger.LogWarning("could not add hash for '{File}' - ignored", file);
-                }
+                added++;
+                logger.LogInformation("added hash for '{File}'", file);
             }
 
             // The cat needs to be sorted before being saved.
             if (!CryptCATPersistStore(hCat))
-                throw new WdiException(WdiError.CatMissing, "Unable to sort file: " + ErrorString(Marshal.GetLastWin32Error()));
+                return new WdiFailure(WdiError.CatMissing, "Unable to sort file: " + ErrorString(Marshal.GetLastWin32Error()));
 
             logger.LogInformation("Successfully created file '{Cat}'", catPath);
-            return added;
+            return new CatalogContents(added, skipped);
         }
         finally
         {
             if (hCat != IntPtr.Zero) CryptCATClose(hCat);
             CryptReleaseContext(hProv, 0);
         }
-    }
+    });
 
     /// <summary>The Authenticode SHA-1 hash libwdi stores for a file (<c>CryptCATAdminCalcHashFromFileHandle</c>).</summary>
-    public static byte[] CalcHash(string path)
+    public static Result<byte[], WdiFailure> CalcHash(string path) => Attempt.Run<byte[]>(() =>
     {
         using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         uint size = Sha1HashLength;
         var hash = new byte[Sha1HashLength];
         if (!CryptCATAdminCalcHashFromFileHandle(handle, ref size, hash, 0))
-            throw new WdiException(WdiError.Io, $"Unable to hash '{path}': " + ErrorString(Marshal.GetLastWin32Error()));
+            return new WdiFailure(WdiError.Io, $"Unable to hash '{path}': " + ErrorString(Marshal.GetLastWin32Error()));
         return size == hash.Length ? hash : hash[..(int)size];
-    }
+    });
 
     private static byte[] Utf16Z(string s) => Encoding.Unicode.GetBytes(s + "\0");
 
-    private static void PutCatAttr(IntPtr hCat, string tag, string value)
+    private static Result<WdiFailure> PutCatAttr(IntPtr hCat, string tag, string value)
     {
         if (CryptCATPutCatAttrInfo(hCat, tag, AttrFlags, (uint)Utf16Z(value).Length, Utf16Z(value)) == IntPtr.Zero)
-            throw new WdiException(WdiError.CatMissing, $"Failed to set {tag} cat attribute: " + ErrorString(Marshal.GetLastWin32Error()));
+            return new WdiFailure(WdiError.CatMissing, $"Failed to set {tag} cat attribute: " + ErrorString(Marshal.GetLastWin32Error()));
+        return Result.Ok<WdiFailure>();
     }
 
-    private static bool TryAddFileHash(IntPtr hCat, string filePath, string lowerName, ILogger logger)
+    private static Result<WdiFailure> AddFileHash(IntPtr hCat, string filePath, string lowerName)
     {
         string ext = Path.GetExtension(lowerName).TrimStart('.');
         bool pe;
@@ -142,14 +144,10 @@ public static class CatalogBuilder
         {
             case "dll" or "sys" or "exe": pe = true; break;
             case "inf": pe = false; break;
-            default:
-                logger.LogWarning("Unhandled file type: '{File}' - ignoring", lowerName);
-                return false;
+            default: return new WdiFailure(WdiError.NotSupported, $"a catalog cannot hold a '.{ext}' file");
         }
 
-        byte[] hash;
-        try { hash = CalcHash(filePath); }
-        catch (WdiException ex) { logger.LogWarning("{Message}", ex.Message); return false; }
+        if (!CalcHash(filePath).TryGetValue(out byte[]? hash, out WdiFailure? notHashed)) return notHashed;
 
         var allocations = new List<IntPtr>();
         try
@@ -169,7 +167,7 @@ public static class CatalogBuilder
             Marshal.StructureToPtr(new SPC_LINK { dwLinkChoice = SpcFileLinkChoice, pwszFile = obsolete }, link, false);
 
             // PE and INF encode the link differently.
-            byte[] encoded;
+            Result<byte[], WdiFailure> encoding;
             if (pe)
             {
                 IntPtr flagByte = Alloc(1);
@@ -180,12 +178,13 @@ public static class CatalogBuilder
                     Flags = new CRYPT_BIT_BLOB { cbData = 1, pbData = flagByte, cUnusedBits = 0 },
                     pFile = link,
                 }, imageData, false);
-                encoded = Encode(SpcPeImageDataObjId, imageData);
+                encoding = Encode(SpcPeImageDataObjId, imageData);
             }
             else
             {
-                encoded = Encode(SpcCabDataObjId, link);
+                encoding = Encode(SpcCabDataObjId, link);
             }
+            if (!encoding.TryGetValue(out byte[]? encoded, out WdiFailure? notEncoded)) return notEncoded;
 
             IntPtr encodedPtr = Alloc(encoded.Length);
             Marshal.Copy(encoded, 0, encodedPtr, encoded.Length);
@@ -207,20 +206,14 @@ public static class CatalogBuilder
             Guid subject = pe ? PeSubjectGuid : InfSubjectGuid;
             IntPtr member = CryptCATPutMemberInfo(hCat, null, tag, ref subject, 0x200, (uint)Marshal.SizeOf<SIP_INDIRECT_DATA>(), sip);
             if (member == IntPtr.Zero)
-            {
-                logger.LogWarning("Unable to create cat entry for file '{File}': {Err}", lowerName, ErrorString(Marshal.GetLastWin32Error()));
-                return false;
-            }
+                return new WdiFailure(WdiError.CatMissing, "Unable to create its catalog entry: " + ErrorString(Marshal.GetLastWin32Error()));
 
             byte[] nameBytes = Utf16Z(lowerName);
             byte[] osBytes = Utf16Z(MemberOsAttribute);
             if (CryptCATPutAttrInfo(hCat, member, "File", AttrFlags, (uint)nameBytes.Length, nameBytes) == IntPtr.Zero
                 || CryptCATPutAttrInfo(hCat, member, "OSAttr", AttrFlags, (uint)osBytes.Length, osBytes) == IntPtr.Zero)
-            {
-                logger.LogWarning("Unable to create attributes for file '{File}': {Err}", lowerName, ErrorString(Marshal.GetLastWin32Error()));
-                return false;
-            }
-            return true;
+                return new WdiFailure(WdiError.CatMissing, "Unable to create its catalog attributes: " + ErrorString(Marshal.GetLastWin32Error()));
+            return Result.Ok<WdiFailure>();
         }
         finally
         {
@@ -228,14 +221,14 @@ public static class CatalogBuilder
         }
     }
 
-    private static byte[] Encode(string structType, IntPtr structInfo)
+    private static Result<byte[], WdiFailure> Encode(string structType, IntPtr structInfo)
     {
         uint size = 0;
         if (!CryptEncodeObject(X509_ASN_ENCODING, structType, structInfo, null, ref size))
-            throw new WdiException(WdiError.Other, $"Unable to encode {structType}: " + ErrorString(Marshal.GetLastWin32Error()));
+            return new WdiFailure(WdiError.Other, $"Unable to encode {structType}: " + ErrorString(Marshal.GetLastWin32Error()));
         var buf = new byte[size];
         if (!CryptEncodeObject(X509_ASN_ENCODING, structType, structInfo, buf, ref size))
-            throw new WdiException(WdiError.Other, $"Unable to encode {structType}: " + ErrorString(Marshal.GetLastWin32Error()));
+            return new WdiFailure(WdiError.Other, $"Unable to encode {structType}: " + ErrorString(Marshal.GetLastWin32Error()));
         return size == buf.Length ? buf : buf[..(int)size];
     }
 }

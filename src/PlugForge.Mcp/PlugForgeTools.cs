@@ -1,7 +1,5 @@
 using System.ComponentModel;
-using System.Globalization;
 using Microsoft.Extensions.Logging;
-using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using PlugForge.Core;
@@ -46,7 +44,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
     [McpServerTool(Name = "get_vendor_name", ReadOnly = true, Idempotent = true, OpenWorld = false, Title = "Vendor name lookup")]
     [Description("Looks up the USB vendor name for a vendor id (VID, hex) using the usb.ids table bundled with libwdi.")]
     public ToolResult GetVendorName([Description("Vendor id, hex (e.g. 045E or 0x045E)")] string vid) =>
-        Wrap(PlugForgeOperations.Vendor(ParseId(vid, nameof(vid))));
+        Wrap(UsbIds.ParseId(vid, "VID").Match(PlugForgeOperations.Vendor, f => f));
 
     [McpServerTool(Name = "extract_driver", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, Title = "Extract driver files")]
     [Description("Writes a driver package (inf, optionally a signed catalog) for a USB device to a directory WITHOUT installing it (Zadig's \"Extract Files\"). " +
@@ -62,7 +60,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("Override the manufacturer written to the inf")] string? vendorName = null,
         [Description("Use a generic WCID driver")] bool wcid = false,
         [Description("Create and self-sign a catalog (elevation + machine certificate stores)")] bool sign = false) =>
-        ApprovalRefusal(server, sign, $"sign the extracted package with a NEW self-signed certificate that is trusted machine-wide (Root and Trusted Publisher) for {Show(deviceId ?? $"{vid}:{pid}")}") ?? Wrap(PlugForgeOperations.Prepare(Request(deviceId, vid, pid, mi, deviceName, vendorName, driver, wcid, null, !sign, outputDirectory, false, false), _logger));
+        ApprovalRefusal(server, sign, $"sign the extracted package with a NEW self-signed certificate that is trusted machine-wide (Root and Trusted Publisher) for {Show(deviceId ?? $"{vid}:{pid}")}") ?? With(Request(deviceId, vid, pid, mi, deviceName, vendorName, driver, wcid, null, !sign, outputDirectory, false, false), r => PlugForgeOperations.Prepare(r, _logger));
 
     [McpServerTool(Name = "install_driver", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, Title = "Install USB driver")]
     [Description("Installs a driver for a USB device (connected or not). " + ChangeWarning)]
@@ -80,7 +78,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("libusb-win32 filter driver mode")] bool filter = false,
         [Description("Keep the generated package on disk")] bool keepFiles = false,
         [Description("Serial number or port id picking one of several identical devices (see list_usb_devices)")] string? serial = null) =>
-        Change(server, InstallMode.Install, confirm, Request(deviceId, vid, pid, mi, deviceName, vendorName, driver, wcid, null, noSign, null, filter, keepFiles) with { Serial = serial });
+        Change(server, InstallMode.Install, confirm, Request(deviceId, vid, pid, mi, deviceName, vendorName, driver, wcid, null, noSign, null, filter, keepFiles, serial));
 
     [McpServerTool(Name = "replace_driver", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, Title = "Replace USB driver")]
     [Description("Replaces the driver of a CONNECTED device that already has one (Zadig's \"Replace Driver\"). " + ChangeWarning)]
@@ -93,7 +91,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("Composite interface number (hex)")] string? mi = null,
         [Description("Skip catalog creation and self-signing")] bool noSign = false,
         [Description("Serial number or port id picking one of several identical devices (see list_usb_devices)")] string? serial = null) =>
-        Change(server, InstallMode.Replace, confirm, Request(deviceId, vid, pid, mi, null, null, driver, false, null, noSign, null, false, false) with { Serial = serial });
+        Change(server, InstallMode.Replace, confirm, Request(deviceId, vid, pid, mi, null, null, driver, false, null, noSign, null, false, false, serial));
 
     [McpServerTool(Name = "reinstall_driver", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, Title = "Reinstall USB driver")]
     [Description("Reinstalls the driver a connected device already uses (Zadig's \"Reinstall Driver\"). " + ChangeWarning)]
@@ -105,7 +103,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("Composite interface number (hex)")] string? mi = null,
         [Description("Skip catalog creation and self-signing")] bool noSign = false,
         [Description("Serial number or port id picking one of several identical devices (see list_usb_devices)")] string? serial = null) =>
-        Change(server, InstallMode.Reinstall, confirm, Request(deviceId, vid, pid, mi, null, null, null, false, null, noSign, null, false, false) with { Serial = serial });
+        Change(server, InstallMode.Reinstall, confirm, Request(deviceId, vid, pid, mi, null, null, null, false, null, noSign, null, false, false, serial));
 
     [McpServerTool(Name = "list_driver_packages", ReadOnly = true, Idempotent = true, OpenWorld = false, Title = "List driver-store packages")]
     [Description("Lists published driver packages (oemNN.inf) with provider, class, version and the USB devices using each (like DriverStore Explorer).")]
@@ -138,7 +136,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("Driver: winusb, libusb0, libusbk, cdc")] string driver = "winusb",
         [Description("Device name")] string? deviceName = null,
         [Description("Manufacturer")] string? vendorName = null) =>
-        Wrap(PlugForgeOperations.Inf(Request(null, vid, pid, mi, deviceName, vendorName, driver, false, null, true, outputDirectory, false, false) with { HardwareId = hardwareId }, _logger));
+        With(Request(null, vid, pid, mi, deviceName, vendorName, driver, false, null, true, outputDirectory, false, false), r => PlugForgeOperations.Inf(r with { HardwareId = hardwareId }, _logger));
 
     [McpServerTool(Name = "check_updates", ReadOnly = true, Idempotent = true, OpenWorld = true, Title = "Check for updates")]
     [Description("Checks upstream Zadig (pbatard/libwdi GitHub releases) for a newer version. One anonymous request to api.github.com.")]
@@ -153,7 +151,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("Product id (hex)")] string? pid = null,
         [Description("Composite interface number (hex)")] string? mi = null,
         [Description("Serial number or port id picking one of several identical devices (see list_usb_devices)")] string? serial = null) =>
-        ApprovalRefusal(server, confirm, $"restore the default driver of {Show(deviceId ?? $"{vid}:{pid}")}") ?? Wrap(PlugForgeOperations.Restore(Request(deviceId, vid, pid, mi, null, null, null, false, null, false, null, false, false) with { Serial = serial }, dryRun: !confirm, _logger));
+        ApprovalRefusal(server, confirm, $"restore the default driver of {Show(deviceId ?? $"{vid}:{pid}")}") ?? With(Request(deviceId, vid, pid, mi, null, null, null, false, null, false, null, false, false, serial), r => PlugForgeOperations.Restore(r, dryRun: !confirm, _logger));
 
     [McpServerTool(Name = "set_device_state", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, Title = "Enable / disable / restart device")]
     [Description("Enables, disables or restarts a connected USB device (remove is off by default in the policy). Protected devices (keyboards, mice, hubs, storage) are refused. Nothing happens unless confirm is true.")]
@@ -165,7 +163,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         [Description("Product id (hex)")] string? pid = null,
         [Description("Composite interface number (hex)")] string? mi = null,
         [Description("Serial number or port id picking one of several identical devices (see list_usb_devices)")] string? serial = null) =>
-        ApprovalRefusal(server, confirm, $"{Show(action)} device {Show(deviceId ?? $"{vid}:{pid}")}") ?? Wrap(PlugForgeOperations.DeviceControl(action.Trim().ToLowerInvariant(), Request(deviceId, vid, pid, mi, null, null, null, false, null, false, null, false, false) with { Serial = serial }, dryRun: !confirm, _logger));
+        ApprovalRefusal(server, confirm, $"{Show(action)} device {Show(deviceId ?? $"{vid}:{pid}")}") ?? With(Request(deviceId, vid, pid, mi, null, null, null, false, null, false, null, false, false, serial), r => PlugForgeOperations.DeviceControl(action.Trim().ToLowerInvariant(), r, dryRun: !confirm, _logger));
 
     [McpServerTool(Name = "remove_driver_package", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, Title = "Remove driver package")]
     [Description("Deletes a published driver package from the driver store (pnputil /delete-driver). Only PlugForge/libwdi/libusb packages are allowed unless the operator's policy permits more. " + ChangeWarning)]
@@ -214,7 +212,8 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
             return GuardrailPolicy.Current.McpApprovalRequired
                 ? "Not executed: the guardrail policy requires human approval (mcpRequireApproval) but this MCP client cannot show an approval prompt. Run the command from a terminal."
                 : null;
-        try
+        // A prompt that could not be shown, answered or read is a "no".
+        return Attempt.Get<string?>(() =>
         {
             var request = new ElicitRequestParams
             {
@@ -229,11 +228,7 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
             bool approved = answer.IsAccepted && answer.Content is { } content
                 && content.TryGetValue("approve", out System.Text.Json.JsonElement v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
             return approved ? null : "Not executed: the user did not approve the change.";
-        }
-        catch (Exception ex) when (ex is McpException or InvalidOperationException or OperationCanceledException)
-        {
-            return $"Not executed: the approval prompt could not be completed ({ex.GetType().Name}).";
-        }
+        }).Match(answer => answer, f => $"Not executed: the approval prompt could not be completed ({f}).");
     }
 
     private static ToolResult? ApprovalRefusal(McpServer server, bool confirm, string summary) =>
@@ -249,8 +244,9 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
     private static string Describe(DriverRequest r) =>
         Show(r.DeviceId ?? (r.Vid is null ? null : $"{r.Vid:X4}:{r.Pid:X4}" + (r.Mi is null ? "" : $"/MI_{r.Mi:X2}") + (r.Serial is null ? "" : $" serial {r.Serial}")));
     // ---- helpers ------------------------------------------------------------------------------------------------------
-    private ToolResult Change(McpServer server, InstallMode mode, bool confirm, DriverRequest request)
+    private ToolResult Change(McpServer server, InstallMode mode, bool confirm, Result<DriverRequest, WdiFailure> parsed)
     {
+        if (!parsed.TryGetValue(out DriverRequest? request, out WdiFailure? bad)) return Wrap(bad);
         // Without confirmation the request is only previewed (and still checked against the policy).
         string what = $"{mode} the {Show(request.Driver)} driver on {Describe(request)} ({(request.NoSign ? "unsigned" : "a new self-signed certificate will be trusted machine-wide")}{(request.Filter ? ", filter mode" : "")})";
         if (ApprovalRefusal(server, confirm, what) is { } refusal) return refusal;
@@ -258,47 +254,29 @@ public sealed class PlugForgeTools(ILoggerFactory loggerFactory)
         return Wrap(PlugForgeOperations.Install(effective, mode, _logger));
     }
 
-    private static DriverRequest Request(string? deviceId, string? vid, string? pid, string? mi, string? name, string? manufacturer,
-        string? driver, bool wcid, string? pack, bool noSign, string? outDir, bool filter, bool keep)
-    {
-        try
+    private static Result<DriverRequest, WdiFailure> Request(string? deviceId, string? vid, string? pid, string? mi, string? name, string? manufacturer,
+        string? driver, bool wcid, string? pack, bool noSign, string? outDir, bool filter, bool keep, string? serial = null) =>
+        UsbIds.ParseDevice(vid, pid, mi).Map(ids => new DriverRequest
         {
-            return new DriverRequest
-            {
-                DeviceId = deviceId,
-                Vid = vid is null ? null : ParseId(vid, nameof(vid)),
-                Pid = pid is null ? null : ParseId(pid, nameof(pid)),
-                Mi = mi is null ? null : (byte)ParseId(mi, nameof(mi)),
-                Name = name,
-                Manufacturer = manufacturer,
-                Driver = driver,
-                Wcid = wcid,
-                DriverPack = pack,
-                NoCat = noSign,
-                NoSign = noSign,
-                Out = outDir,
-                Filter = filter,
-                KeepFiles = keep,
-            };
-        }
-        catch (WdiException ex) { throw new McpException(ex.Message, ex); }
-    }
+            DeviceId = deviceId,
+            Vid = ids.Vid,
+            Pid = ids.Pid,
+            Mi = ids.Mi,
+            Serial = serial,
+            Name = name,
+            Manufacturer = manufacturer,
+            Driver = driver,
+            Wcid = wcid,
+            DriverPack = pack,
+            NoCat = noSign,
+            NoSign = noSign,
+            Out = outDir,
+            Filter = filter,
+            KeepFiles = keep,
+        });
+
+    private static ToolResult With(Result<DriverRequest, WdiFailure> request, Func<DriverRequest, OperationResult> operation) => Wrap(request.Match(operation, f => f));
 
     private static ToolResult Wrap(OperationResult r, bool untrustedDeviceText = false) =>
         new(r.Success, r.Success ? null : r.Error.ToString(), r.ErrorCode, r.Message, r.Data, untrustedDeviceText ? UntrustedText : null);
-
-    internal static DriverType ParseDriver(string text)
-    {
-        try { return PlugForgeOperations.ParseDriver(text); }
-        catch (WdiException ex) { throw new McpException(ex.Message, ex); }
-    }
-
-    internal static ushort ParseId(string text, string what)
-    {
-        string t = text.Trim();
-        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) t = t[2..];
-        if (ushort.TryParse(t, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort value))
-            return value;
-        throw new McpException($"'{text}' is not a valid hexadecimal {what}.");
-    }
 }

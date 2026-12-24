@@ -46,27 +46,24 @@ public static class SystemInfo
     /// <summary>UEFI Secure Boot state; null when it cannot be determined (legacy BIOS or no access).</summary>
     [SupportedOSPlatform("windows")]
     public static bool? IsSecureBootEnabled() =>
-        ReadDword(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is { } v ? v == 1 : null;
+        ReadDword(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled").Match(v => v is { } i ? i == 1 : (bool?)null, _ => null);
 
-    /// <summary>Memory Integrity / hypervisor-enforced code integrity.</summary>
+    /// <summary>Memory Integrity / hypervisor-enforced code integrity; null when Windows does not let us read the setting.</summary>
     [SupportedOSPlatform("windows")]
-    public static bool IsHvciEnabled() =>
-        ReadDword(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled") == 1;
+    public static bool? IsHvciEnabled() =>
+        ReadDword(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled").Match(v => v == 1, _ => (bool?)null);
 
-    /// <summary>Windows S mode (only Microsoft-signed code runs).</summary>
+    /// <summary>Windows S mode (only Microsoft-signed code runs); null when Windows does not let us read the setting.</summary>
     [SupportedOSPlatform("windows")]
-    public static bool IsSMode() => ReadDword(@"SYSTEM\CurrentControlSet\Control\CI\Policy", "SkuPolicyRequired") == 1;
+    public static bool? IsSMode() => ReadDword(@"SYSTEM\CurrentControlSet\Control\CI\Policy", "SkuPolicyRequired").Match(v => v == 1, _ => (bool?)null);
 
+    /// <summary>A registry setting: null when it is not set, a failure when it cannot be read.</summary>
     [SupportedOSPlatform("windows")]
-    private static int? ReadDword(string subKey, string name)
+    private static Result<int?, WdiFailure> ReadDword(string subKey, string name) => Attempt.Get(() =>
     {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(subKey);
-            return key?.GetValue(name) is int i ? i : null;
-        }
-        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
-    }
+        using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(subKey);
+        return key?.GetValue(name) as int?;
+    });
 
     /// <summary>
     /// A warning when a third-party kernel driver (libusb-win32 / libusbK) is likely to be refused by kernel code integrity:
@@ -80,8 +77,8 @@ public static class SystemInfo
         if (IsTestSigningEnabled()) return null;
         var reasons = new List<string>();
         if (IsSecureBootEnabled() == true) reasons.Add("Secure Boot");
-        if (IsHvciEnabled()) reasons.Add("Memory Integrity (HVCI)");
-        if (IsSMode()) reasons.Add("S mode");
+        if (IsHvciEnabled() == true) reasons.Add("Memory Integrity (HVCI)");
+        if (IsSMode() == true) reasons.Add("S mode");
         return reasons.Count == 0 ? null
             : $"{string.Join(" and ", reasons)} is on: Windows may refuse to load this kernel driver (problem code 52 / 0xC0000428) because the catalog is self-signed. Prefer WinUSB, or use a properly signed libusb package.";
     }

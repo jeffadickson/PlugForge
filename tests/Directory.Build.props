@@ -1,0 +1,4 @@
+<Project>
+  <!-- The same rules as the program: a test that ignores a Result would pass without having checked anything. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\src\Directory.Build.props" />
+</Project>

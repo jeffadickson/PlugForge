@@ -40,7 +40,7 @@ public static class SelfSigner
     /// Creates a self-signed code-signing certificate. The returned certificate carries a persisted (user) CNG
     /// private key so <c>SignerSignEx</c> can use it; callers must call <see cref="DeletePrivateKey"/> afterwards.
     /// </summary>
-    public static X509Certificate2 CreateSelfSignedCertificate(string subject, ILogger? logger = null)
+    public static Result<X509Certificate2, WdiFailure> CreateSelfSignedCertificate(string subject, ILogger? logger = null) => Attempt.Get("could not create a certificate", () =>
     {
         logger ??= NullLogger.Instance;
 
@@ -65,7 +65,7 @@ public static class SelfSigner
         string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         byte[] pfx = ephemeral.ExportPkcs12(Pkcs12ExportPbeParameters.Pbes2Aes256Sha256, password);
         return X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.PersistKeySet | X509KeyStorageFlags.UserKeySet);
-    }
+    });
 
     internal static X509Extension BuildSubjectAltName(string rfc822Name)
     {
@@ -98,37 +98,26 @@ public static class SelfSigner
     /// <summary>
     /// Deletes the private key behind <paramref name="certificate"/>. Because the certificate gets installed as a
     /// Root CA and Trusted Publisher, the private key MUST be destroyed so it cannot be reused to self-sign
-    /// malicious applications.
+    /// malicious applications. A key that is still there is a failure.
     /// </summary>
-    public static bool DeletePrivateKey(X509Certificate2 certificate, ILogger? logger = null)
+    public static Result<WdiFailure> DeletePrivateKey(X509Certificate2 certificate, ILogger? logger = null) => Attempt.Run(() =>
     {
-        logger ??= NullLogger.Instance;
-        try
-        {
-            using RSA? rsa = certificate.GetRSAPrivateKey();
-            if (rsa is RSACng cng)
-            {
-                cng.Key.Delete();
-                logger.LogInformation("Successfully deleted private key");
-                return true;
-            }
-        }
-        catch (Exception ex) when (ex is CryptographicException or InvalidOperationException)
-        {
-            logger.LogWarning("Failed to delete private key: {Message}", ex.Message);
-        }
-        return false;
-    }
+        using RSA? rsa = certificate.GetRSAPrivateKey();
+        if (rsa is not RSACng cng) return new WdiFailure(WdiError.Unsigned, "the signing key is not a CNG key that can be deleted");
+        cng.Key.Delete();
+        logger?.LogInformation("Successfully deleted private key");
+        return Result.Ok<WdiFailure>();
+    });
 
     /// <summary>Adds the public part of a certificate to a LocalMachine store (requires elevation).</summary>
-    public static void AddToStore(X509Certificate2 certificate, StoreName storeName)
-    {
-        using var publicOnly = X509CertificateLoader.LoadCertificate(certificate.RawData);
-        using var store = new X509Store(storeName, StoreLocation.LocalMachine);
-        store.Open(OpenFlags.ReadWrite);
-        store.Add(publicOnly);
-    }
-
+    public static Result<WdiFailure> AddToStore(X509Certificate2 certificate, StoreName storeName) =>
+        Attempt.Do($"could not add the certificate to the '{storeName}' store", () =>
+        {
+            using var publicOnly = X509CertificateLoader.LoadCertificate(certificate.RawData);
+            using var store = new X509Store(storeName, StoreLocation.LocalMachine);
+            store.Open(OpenFlags.ReadWrite);
+            store.Add(publicOnly);
+        });
 
     /// <summary>
     /// True only for certificates this tool (or libwdi/Zadig) created: self-issued, with a subject of exactly the shape we generate
@@ -141,9 +130,11 @@ public static class SelfSigner
 
     public sealed record OwnedCertificate(string Store, string Subject, string Thumbprint, DateTime NotAfter);
 
-    /// <summary>Certificates created by PlugForge / libwdi currently trusted machine-wide.</summary>
-    /// <summary>Writes our certificates matching <paramref name="filter"/> to <c>&lt;thumbprint&gt;.cer</c> files in <paramref name="directory"/> (a backup before removal).</summary>
-    public static int ExportOurCertificates(string directory, Func<OwnedCertificate, bool> filter, bool direct = false)
+    /// <summary>
+    /// Writes our certificates matching <paramref name="filter"/> to <c>&lt;thumbprint&gt;.cer</c> files in <paramref name="directory"/> (a backup
+    /// before removal) and returns how many. One certificate that cannot be exported fails the whole export: a partial backup must not look complete.
+    /// </summary>
+    public static Result<int, WdiFailure> ExportOurCertificates(string directory, Func<OwnedCertificate, bool> filter, bool direct = false) => Attempt.Run<int>(() =>
     {
         int count = 0;
         var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -158,16 +149,17 @@ public static class SelfSigner
                     string cerPath = Path.Combine(directory, c.Thumbprint + ".cer");
                     byte[] cerBytes = c.Export(X509ContentType.Cert);
                     if (direct) { Directory.CreateDirectory(directory); File.WriteAllBytes(cerPath, cerBytes); }   // direct: caller guarantees an admin-only folder
-                    else Security.SafeWriteFile(cerPath, cerBytes);                                              // link-safe even when elevated
+                    else if (Security.SafeWriteFile(cerPath, cerBytes).TryGetError(out WdiFailure? notWritten)) return notWritten;   // link-safe even when elevated
                     count++;
                 }
                 c.Dispose();
             }
         }
         return count;
-    }
+    });
 
-    public static IReadOnlyList<OwnedCertificate> ListOurCertificates()
+    /// <summary>Certificates created by PlugForge / libwdi currently trusted machine-wide.</summary>
+    public static Result<IReadOnlyList<OwnedCertificate>, WdiFailure> ListOurCertificates() => Attempt.Get<IReadOnlyList<OwnedCertificate>>("cannot read the machine certificate stores", () =>
     {
         var result = new List<OwnedCertificate>();
         foreach (StoreName name in new[] { StoreName.Root, StoreName.TrustedPublisher })
@@ -181,105 +173,94 @@ public static class SelfSigner
             }
         }
         return result;
-    }
+    });
 
     /// <summary>
     /// Removes certificates with exactly this subject from a LocalMachine store, but ONLY ones this tool created
     /// (<see cref="IsOurCertificate"/>); anything else with the same name is left alone. Returns the count removed.
     /// </summary>
-    public static int RemoveFromStore(string subject, StoreName storeName)
+    public static Result<int, WdiFailure> RemoveFromStore(string subject, StoreName storeName) =>
+        RemoveOurs(storeName, X509FindType.FindBySubjectDistinguishedName, subject);
+
+    /// <summary>Removes one of our certificates by thumbprint from both machine stores. The second store is tried even when the first one fails.</summary>
+    public static Result<int, WdiFailure> RemoveByThumbprint(string thumbprint)
     {
-        using var store = new X509Store(storeName, StoreLocation.LocalMachine);
-        store.Open(OpenFlags.ReadWrite);
-        X509Certificate2Collection matches = store.Certificates.Find(X509FindType.FindBySubjectDistinguishedName, subject, validOnly: false);
-        int count = 0;
-        foreach (X509Certificate2 c in matches)
-        {
-            if (IsOurCertificate(c)) { store.Remove(c); count++; }
-            c.Dispose();
-        }
-        return count;
+        Result<int, WdiFailure> root = RemoveOurs(StoreName.Root, X509FindType.FindByThumbprint, thumbprint);
+        Result<int, WdiFailure> publisher = RemoveOurs(StoreName.TrustedPublisher, X509FindType.FindByThumbprint, thumbprint);
+        return root.Bind(a => publisher.Map(b => a + b));
     }
 
-    /// <summary>Removes one of our certificates by thumbprint from both machine stores.</summary>
-    public static int RemoveByThumbprint(string thumbprint)
-    {
-        int count = 0;
-        foreach (StoreName name in new[] { StoreName.Root, StoreName.TrustedPublisher })
+    private static Result<int, WdiFailure> RemoveOurs(StoreName storeName, X509FindType by, string value) =>
+        Attempt.Get($"could not remove certificates from the '{storeName}' store", () =>
         {
-            using var store = new X509Store(name, StoreLocation.LocalMachine);
+            using var store = new X509Store(storeName, StoreLocation.LocalMachine);
             store.Open(OpenFlags.ReadWrite);
-            foreach (X509Certificate2 c in store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, validOnly: false))
+            int count = 0;
+            foreach (X509Certificate2 c in store.Certificates.Find(by, value, validOnly: false))
             {
                 if (IsOurCertificate(c)) { store.Remove(c); count++; }
                 c.Dispose();
             }
-        }
-        return count;
-    }
+            return count;
+        });
 
     /// <summary>Installs a certificate (e.g. from a .cer file) in the LocalMachine Trusted Publisher store.</summary>
-    public static void InstallTrustedPublisher(byte[] certificateData)
+    public static Result<WdiFailure> InstallTrustedPublisher(byte[] certificateData) => Attempt.Run(() =>
     {
         using var cert = X509CertificateLoader.LoadCertificate(certificateData);
-        AddToStore(cert, StoreName.TrustedPublisher);
-    }
+        return AddToStore(cert, StoreName.TrustedPublisher);
+    });
 
     /// <summary>
     /// Port of <c>SelfSignFile</c>: creates a certificate for <paramref name="subject"/>, installs it in the Root and
     /// TrustedPublisher machine stores (when <paramref name="installInStores"/>), signs <paramref name="filePath"/>
     /// with it, then destroys the private key. If anything goes wrong, or the private key cannot be destroyed, the
     /// certificate is removed from the stores again so a trusted root with a live key can never be left behind.
+    /// If even that removal fails, the returned failure says so and how to finish the job.
     /// Returns the certificate thumbprint.
     /// </summary>
-    public static string SelfSignFile(string filePath, string subject, bool installInStores = true, ILogger? logger = null)
+    public static Result<string, WdiFailure> SelfSignFile(string filePath, string subject, bool installInStores = true, ILogger? logger = null)
     {
         logger ??= NullLogger.Instance;
-        Security.RequireCertSubject(subject);
+        if (Security.RequireCertSubject(subject).TryGetError(out WdiFailure? badSubject)) return badSubject;
 
-        if (installInStores)
-        {
-            // Delete any previous certificate of ours with the same subject
-            RemoveFromStore(subject, StoreName.Root);
-            RemoveFromStore(subject, StoreName.TrustedPublisher);
-        }
+        // Delete any previous certificate of ours with the same subject
+        if (installInStores && RemoveFromStore(subject, StoreName.Root).Bind(_ => RemoveFromStore(subject, StoreName.TrustedPublisher)).TryGetError(out WdiFailure? stale))
+            return stale;
 
-        using X509Certificate2 cert = CreateSelfSignedCertificate(subject, logger);
+        if (!CreateSelfSignedCertificate(subject, logger).TryGetValue(out X509Certificate2? created, out WdiFailure? notCreated)) return notCreated;
+        using X509Certificate2 cert = created;
         string thumbprint = cert.Thumbprint;
-        bool added = false;
-        bool success = false;
-        try
+
+        Result<WdiFailure> signed = Attempt.Run(() =>
         {
             if (installInStores)
             {
-                added = true;
-                AddToStore(cert, StoreName.Root);
-                AddToStore(cert, StoreName.TrustedPublisher);
+                if (AddToStore(cert, StoreName.Root).TryGetError(out WdiFailure? noRoot)) return noRoot;
+                if (AddToStore(cert, StoreName.TrustedPublisher).TryGetError(out WdiFailure? noPublisher)) return noPublisher;
                 logger.LogInformation("Added certificate '{Subject}' ({Thumbprint}) to 'Root' and 'TrustedPublisher' stores", subject, thumbprint);
             }
+            return SignFile(filePath, cert, chainPolicy: installInStores ? SIGNER_CERT_POLICY_CHAIN : 0);
+        });
 
-            SignFile(filePath, cert, chainPolicy: installInStores ? SIGNER_CERT_POLICY_CHAIN : 0);
-            logger.LogInformation("Successfully signed file '{File}'", filePath);
-            success = true;
-        }
-        finally
+        // Whatever happened above, the key must go; and unless everything worked, so must the trust.
+        bool keyLeft = DeletePrivateKey(cert, logger).TryGetError(out WdiFailure? key);
+        bool unsigned = signed.TryGetError(out WdiFailure? why);
+        if (!unsigned && !keyLeft)
         {
-            bool keyGone = DeletePrivateKey(cert, logger);
-            if (added && (!success || !keyGone))
-            {
-                try { RemoveByThumbprint(thumbprint); }
-                catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or UnauthorizedAccessException)
-                {
-                    logger.LogError("Could not remove certificate {Thumbprint} after a failure: {Message}", thumbprint, ex.Message);
-                }
-            }
-            if (!keyGone && success)
-                throw new WdiException(WdiError.Unsigned, $"The signing key could not be destroyed; certificate {thumbprint} was removed again for safety");
+            logger.LogInformation("Successfully signed file '{File}'", filePath);
+            return thumbprint;
         }
-        return thumbprint;
+
+        string message = string.Join("; ", new[] { why?.Message, keyLeft ? $"the signing key could not be destroyed ({key!.Message})" : null }.Where(m => m is not null));
+        if (installInStores)
+            message += RemoveByThumbprint(thumbprint).Match(
+                _ => $"; certificate {thumbprint} was removed again for safety",
+                f => $"; WARNING: certificate {thumbprint} may STILL BE TRUSTED by this machine ({f.Message}). Remove it now: plugforge cert-cleanup --thumbprint {thumbprint} --yes");
+        return (why ?? key!) with { Error = WdiError.Unsigned, Message = message };
     }
 
-    private static void SignFile(string filePath, X509Certificate2 cert, uint chainPolicy)
+    private static Result<WdiFailure> SignFile(string filePath, X509Certificate2 cert, uint chainPolicy)
     {
         var allocs = new List<IntPtr>();
         IntPtr Alloc(int size)
@@ -351,8 +332,7 @@ public static class SelfSigner
             }, sigInfo, false);
 
             int hr = SignerSignEx(0, subjectInfo, signerCert, sigInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out signerContext);
-            if (hr != 0)
-                throw new WdiException(WdiError.Unsigned, "SignerSignEx failed: " + ErrorString(hr));
+            return Result.FromCondition(hr == 0, new WdiFailure(WdiError.Unsigned, "SignerSignEx failed: " + ErrorString(hr)));
         }
         finally
         {

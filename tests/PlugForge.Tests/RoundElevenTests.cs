@@ -104,7 +104,7 @@ public class RoundElevenTests
         {
             string target = Path.Combine(root, "a.cat");
             File.WriteAllText(target, "old");
-            Security.SafeWriteFile(target, [1, 2, 3]);
+            Ok(Security.SafeWriteFile(target, [1, 2, 3]));
             Assert.Equal([1, 2, 3], File.ReadAllBytes(target));
         }
         finally { Directory.Delete(root, true); }
@@ -187,10 +187,10 @@ public class RoundTwelveTests
         File.WriteAllText(Path.Combine(src, "amd64", "deep", "a.sys"), "new");
         try
         {
-            Security.SafeCopyDirectory(src, dst);
+            Ok(Security.SafeCopyDirectory(src, dst));
             Assert.Equal("new", File.ReadAllText(Path.Combine(dst, "amd64", "deep", "a.sys")));
             File.WriteAllText(Path.Combine(src, "amd64", "deep", "a.sys"), "newer");
-            Security.SafeCopyDirectory(src, dst);                       // existing file is replaced through the verified delete + create path
+            Ok(Security.SafeCopyDirectory(src, dst));                       // existing file is replaced through the verified delete + create path
             Assert.Equal("newer", File.ReadAllText(Path.Combine(dst, "amd64", "deep", "a.sys")));
         }
         finally { Directory.Delete(src, true); if (Directory.Exists(dst)) Directory.Delete(dst, true); }

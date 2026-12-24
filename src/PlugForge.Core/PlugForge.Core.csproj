@@ -13,6 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\external\RailwayForge\src\RailwayForge\RailwayForge.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- WithCulture=false: "*.cat.in" would otherwise be taken for a Catalan satellite resource. -->
     <EmbeddedResource Include="Resources\**\*" WithCulture="false" />
     <InternalsVisibleTo Include="PlugForge.Tests" />

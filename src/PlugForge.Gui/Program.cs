@@ -58,7 +58,11 @@ internal static class Program
         try
         {
             var vm = new MainViewModel(options, static a => a());
-            vm.RefreshNow();
+            if (vm.RefreshNow().TryGetError(out WdiFailure? noScan))
+            {
+                Console.Error.WriteLine($"smoke failed: {noScan}");
+                return 1;
+            }
             Console.WriteLine($"devices={vm.Devices.Count} vendors={VendorDatabase.Count} elevated={vm.IsElevated}");
 
             // New read-only features, through the same operations the CLI/MCP/TUI use.
@@ -66,7 +70,7 @@ internal static class Program
             OperationResult tree = PlugForgeOperations.Tree();
             OperationResult export = PlugForgeOperations.Export("json", null);
             int driverCount = (drivers.Data as System.Collections.ICollection)?.Count ?? -1;
-            int treeRoots = UsbTree.Build().Count;
+            int treeRoots = UsbTree.Build().Match(r => r.Count, _ => -1);
             int exportChars = (export.Data?.GetType().GetProperty("text")?.GetValue(export.Data) as string)?.Length ?? -1;
             Console.WriteLine($"drivers={driverCount} tree_roots={treeRoots} tree_chars={tree.Message.Length} export_chars={exportChars}");
             return drivers.Success && tree.Success && export.Success ? 0 : 1;

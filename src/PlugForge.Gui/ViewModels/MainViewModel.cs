@@ -117,7 +117,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public bool HasSelection => SelectedDevice is not null;
     public bool ShowSelectPrompt => !HasSelection && Devices.Count > 0;
-    public bool ShowConnectPrompt => !HasSelection && Devices.Count == 0;
+    public bool ShowConnectPrompt => !HasSelection && Devices.Count == 0 && _scanFailure is null;
     public Avalonia.Controls.GridLength LeftPaneWidth => new(IsNarrow ? 264 : 340);
     [ObservableProperty] private bool _bannerDismissed;
     public bool ShowAdminBanner => NeedsElevation && !BannerDismissed && !IsNarrow;
@@ -305,8 +305,6 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     // ---- Device list -----------------------------------------------------------------------------------------------
-    /// <summary>Synchronous enumeration (used by --smoke).</summary>
-
     /// <summary>Puts the demo window into one of the states a designer needs to see: denied, error, success, busy, empty, filter, log.</summary>
     public void ApplyDemoState(string? state)
     {
@@ -342,6 +340,9 @@ public sealed partial class MainViewModel : ObservableObject
                 SelectedDevice = null;
                 StatusText = "No USB devices found.";
                 break;
+            case "scan-failed":
+                ApplyScan(new WdiFailure(WdiError.Access, "Access is denied."));
+                break;
             case "filter":
                 FilterText = "stm32 xyz";
                 break;
@@ -350,7 +351,14 @@ public sealed partial class MainViewModel : ObservableObject
                 break;
         }
     }
-    public void RefreshNow() => ApplyDevices(Enumerate());
+
+    /// <summary>Synchronous enumeration (used by --smoke).</summary>
+    public Result<WdiFailure> RefreshNow()
+    {
+        Result<IReadOnlyList<UsbDevice>, WdiFailure> scan = Enumerate();
+        ApplyScan(scan);
+        return scan.Bind(_ => Result.Ok<WdiFailure>());
+    }
 
     /// <summary>Synthetic devices and log lines for screenshots (<c>--demo</c>): reproducible, and nothing from the real machine.</summary>
     public void LoadDemo()
@@ -376,14 +384,23 @@ public sealed partial class MainViewModel : ObservableObject
         LastLogLine = LogLines[^1].Message;
     }
 
-    private IReadOnlyList<UsbDevice> Enumerate()
+    private Result<IReadOnlyList<UsbDevice>, WdiFailure> Enumerate()
     {
         var options = new ListOptions { ListAll = ListAll, ListHubs = !IgnoreHubs, TrimWhitespace = _trimWhitespace };
         return DeviceEnumerator.List(options, _logger);
     }
 
-    private void ApplyDevices(IReadOnlyList<UsbDevice> list)
+    /// <summary>Why the last scan failed; null when it worked. An empty list after a failed scan must not read as "no devices".</summary>
+    private WdiFailure? _scanFailure;
+
+    public string EmptyTitle => _scanFailure is null ? "No USB devices found" : "USB devices could not be listed";
+    public string EmptyHint => _scanFailure?.Message ?? "Connect a device, or show all devices to include ones PlugForge cannot replace.";
+
+    private void ApplyScan(Result<IReadOnlyList<UsbDevice>, WdiFailure> scan)
     {
+        IReadOnlyList<UsbDevice> list = scan.TryGetValue(out IReadOnlyList<UsbDevice>? found, out _scanFailure) ? found : [];
+        if (_scanFailure is not null) _logger.Error("USB devices could not be listed: " + _scanFailure.Message);
+        OnPropertyChanged(nameof(EmptyTitle)); OnPropertyChanged(nameof(EmptyHint)); OnPropertyChanged(nameof(ShowConnectPrompt));
         string? previous = SelectedDevice?.DeviceId;
         _keepResult = true;
         Devices.Clear();
@@ -391,8 +408,8 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (UsbDevice d in list) Devices.Add(d);
         SelectedDevice = Devices.FirstOrDefault(d => d.DeviceId == previous) ?? Devices.FirstOrDefault();
         _keepResult = false;
-        StatusText = list.Count == 0
-            ? "No USB devices found."
+        StatusText = _scanFailure is not null ? "USB devices could not be listed."
+            : list.Count == 0 ? "No USB devices found."
             : $"{list.Count} device{(list.Count == 1 ? "" : "s")} found.";
     }
 
@@ -405,13 +422,7 @@ public sealed partial class MainViewModel : ObservableObject
         StatusText = "Scanning USB devices...";
         try
         {
-            IReadOnlyList<UsbDevice> list = await Task.Run(Enumerate);
-            ApplyDevices(list);
-        }
-        catch (WdiException ex)
-        {
-            _logger.Warn(ex.Message);
-            ApplyDevices([]);
+            ApplyScan(await Task.Run(Enumerate));
         }
         finally { IsBusy = false; }
     }
@@ -444,7 +455,6 @@ public sealed partial class MainViewModel : ObservableObject
 
         IsBusy = true;
         StatusText = $"Installing {SelectedDriver.Name} driver...";
-        string temp = Path.Combine(Path.GetTempPath(), "PlugForge", Guid.NewGuid().ToString("N"));
         try
         {
             // Same path as the CLI/MCP/TUI: policy, audit and the no-UAC runner (when not elevated) all apply.
@@ -473,7 +483,7 @@ public sealed partial class MainViewModel : ObservableObject
                     CertSubject = options.CertSubject,
                     DriverPack = pack,
                 };
-                return PlugForgeOperations.Install(request, InstallMode.Install, _logger);
+                return Attempt.Operation(() => PlugForgeOperations.Install(request, InstallMode.Install, _logger));
             });
 
             StatusText = result.Success ? "Driver installed successfully." : $"Installation failed: {result.Error.Describe()}";
@@ -486,7 +496,6 @@ public sealed partial class MainViewModel : ObservableObject
         }
         finally
         {
-            TryDelete(temp);
             IsBusy = false;
         }
         await RefreshAsync();
@@ -507,17 +516,17 @@ public sealed partial class MainViewModel : ObservableObject
         StatusText = "Extracting driver files...";
         try
         {
-            string status = await Task.Run(() =>
+            Result<PrepareResult, WdiFailure> extracted = await Task.Run(() => DriverPackager.Prepare(device, dir, InfName, options, _logger));
+            if (extracted.TryGetValue(out PrepareResult? r, out WdiFailure? failed))
             {
-                try
-                {
-                    PrepareResult r = DriverPackager.Prepare(device, dir, InfName, options, _logger);
-                    return $"Extracted {r.Files.Count} file(s) to {r.OutputDirectory}";
-                }
-                catch (WdiException ex) { return $"Extraction failed: {ex.Message}"; }
-            });
-            StatusText = status;
-            _logger.Info(status);
+                StatusText = $"Extracted {r.Files.Count} file(s) to {r.OutputDirectory}";
+                _logger.Info(StatusText);
+            }
+            else
+            {
+                StatusText = $"Extraction failed: {failed.Message}";
+                _logger.Error(StatusText);
+            }
         }
         finally { IsBusy = false; }
     }
@@ -547,26 +556,18 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void RelaunchAsAdmin()
     {
-        try
+        const int cancelledByUser = 1223;      // ERROR_CANCELLED: "No" in the UAC prompt
+        if (Environment.ProcessPath is not { } exe) { StatusText = "Could not restart: the program's own path is unknown."; return; }
+        var psi = new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" };
+        if (ListAll) psi.ArgumentList.Add("--list-all");
+        if (AdvancedMode) psi.ArgumentList.Add("--advanced");
+        if (Attempt.Do(() => Process.Start(psi)?.Dispose()).TryGetError(out WdiFailure? notStarted))
         {
-            string? exe = Environment.ProcessPath;
-            if (exe is null) return;
-            var psi = new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" };
-            if (ListAll) psi.ArgumentList.Add("--list-all");
-            if (AdvancedMode) psi.ArgumentList.Add("--advanced");
-            Process.Start(psi);
-            Exit?.Invoke();
+            bool cancelled = notStarted.Cause is System.ComponentModel.Win32Exception { NativeErrorCode: cancelledByUser };
+            StatusText = cancelled ? "Elevation was cancelled." : "Could not restart as administrator: " + notStarted.Message;
+            if (!cancelled) _logger.Error(StatusText);
+            return;
         }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            StatusText = "Elevation was cancelled.";
-        }
-    }
-
-    private static void TryDelete(string dir)
-    {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        Exit?.Invoke();
     }
 }

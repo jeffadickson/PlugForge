@@ -87,8 +87,14 @@ public static class JsonCommands
 
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.Ordinal)
     {
-        ["iid"] = "mi", ["type"] = "driver", ["deviceid"] = "device", ["instanceid"] = "device", ["driverpack"] = "driverPack",
-        ["externalinf"] = "external", ["timeout"] = "timeoutMs", ["hardwareid"] = "hardwareId",
+        ["iid"] = "mi",
+        ["type"] = "driver",
+        ["deviceid"] = "device",
+        ["instanceid"] = "device",
+        ["driverpack"] = "driverPack",
+        ["externalinf"] = "external",
+        ["timeout"] = "timeoutMs",
+        ["hardwareid"] = "hardwareId",
     };
 
     public static readonly IReadOnlyList<(string Name, string Description, string Args)> Catalogue =
@@ -127,12 +133,10 @@ public static class JsonCommands
     /// <summary>Parses and runs <paramref name="json"/>; the returned text is JSON.</summary>
     public static string Run(string json, bool requireConfirm, ILogger? logger = null)
     {
-        JsonNode? root;
-        try { root = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }); }
-        catch (JsonException ex)
-        {
-            return Serialize(Failure("", WdiError.InvalidParam, "Invalid JSON: " + ex.Message));
-        }
+        // Duplicate names are refused: which of two "dryRun" values counts must not be a guess.
+        var options = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, AllowDuplicateProperties = false };
+        if (!Attempt.Get(() => JsonNode.Parse(json, documentOptions: options)).TryGetValue(out JsonNode? root, out WdiFailure? notJson))
+            return Serialize(Failure("", WdiError.InvalidParam, "Invalid JSON: " + notJson.Message));
 
         bool stopOnError = false;
         JsonArray? commands = null;
@@ -141,7 +145,7 @@ public static class JsonCommands
             case JsonArray arr: commands = arr; break;
             case JsonObject obj when obj["commands"] is JsonArray list:
                 commands = list;
-                stopOnError = obj["stopOnError"]?.GetValue<bool>() ?? false;
+                if (!ReadBool("stopOnError", obj["stopOnError"]).TryGetValue(out stopOnError, out WdiFailure? notBool)) return Serialize(Failure("", notBool.Error, notBool.Message));
                 break;
             case JsonObject single:
                 return Serialize(ExecuteOne(single, requireConfirm, logger));
@@ -151,12 +155,12 @@ public static class JsonCommands
 
         // Blast-radius limit: an agent may not slip many system changes into one batch.
         int mutations = commands.Count(n => n is JsonObject o
-            && Mutating.Contains((o["command"]?.GetValue<string>() ?? "").Trim().ToLowerInvariant())
-            && !(o["dryRun"]?.GetValue<bool>() ?? false));
+            && ReadCommand(o).Match(Mutating.Contains, _ => false)                  // not a command name: it is refused below, so it changes nothing
+            && !ReadBool("dryRun", o["dryRun"]).Recover(false));                    // unclear = count it as a change
         int limit = GuardrailPolicy.Current.MaxMutationsPerBatch;
         if (mutations > limit)
         {
-            AuditLog.Write("batch", "denied", new { mutations, limit }, logger);
+            AuditLog.Note("batch", "denied", new { mutations, limit }, logger);
             return Serialize(Failure("batch", WdiError.PolicyDenied,
                 $"Denied by guardrail policy: {mutations} system-changing commands in one batch (limit {limit}). Send them separately."));
         }
@@ -213,93 +217,113 @@ public static class JsonCommands
     /// </summary>
     public static CommandOutcome ExecuteOne(JsonObject request, bool agentMode, ILogger? logger = null)
     {
-        string name;
-        try { name = (request["command"] is { } c ? Str(request, "command") : null)?.Trim().ToLowerInvariant() ?? ""; }
-        catch (FormatException) { return Failure("", WdiError.InvalidParam, "\"command\" must be a string"); }
-        if (name == "updates") name = "check-updates";
-        if (name == "trustcert") name = "trust-cert";
+        if (!ReadCommand(request).TryGetValue(out string? name, out WdiFailure? noName)) return Failure("", noName.Error, noName.Message);
+        return Attempt.Get(() => Execute(name, request, agentMode, logger)).Match(r => r, f => Failure(name, f.Error, f.Message));
+    }
 
-        try
+    /// <summary>The command name in its canonical form; "" when there is none.</summary>
+    private static Result<string, WdiFailure> ReadCommand(JsonObject request) => ReadText("command", request["command"]).Map(c => (c ?? "").Trim().ToLowerInvariant() switch
+    {
+        "updates" => "check-updates",
+        "trustcert" => "trust-cert",
+        string other => other,
+    });
+
+    private static CommandOutcome Execute(string name, JsonObject request, bool agentMode, ILogger? logger)
+    {
+        if (name.Length == 0) return Failure(name, WdiError.InvalidParam, "Missing \"command\"");
+        if (!Allowed.ContainsKey(name))
+            return Failure(name, WdiError.InvalidParam, $"Unknown command '{name}'. Run {{\"command\":\"help\"}}.");
+
+        if (!Normalize(request, name).TryGetValue(out JsonObject? args, out WdiFailure? badArgs)) return Failure(name, badArgs.Error, badArgs.Message);
+
+        if (agentMode || RefuseHumanOnly.Value)
         {
-            if (name.Length == 0) return Failure(name, WdiError.InvalidParam, "Missing \"command\"");
-            if (!Allowed.ContainsKey(name))
-                return Failure(name, WdiError.InvalidParam, $"Unknown command '{name}'. Run {{\"command\":\"help\"}}.");
-
-            JsonObject args = Normalize(request, name);
-
-            if (agentMode || RefuseHumanOnly.Value)
-            {
-                if (HumanOnly.Contains(name))
-                    return Failure(name, WdiError.PolicyDenied, $"'{name}' widens machine trust and is not available to agents; run it from a terminal");
-                if (agentMode) foreach (string key in HumanOnlyArguments)
-                    if (args.ContainsKey(key))
-                        return Failure(name, WdiError.PolicyDenied, $"Argument '{key}' is not available to agents");
-            }
-
-            if (Mutating.Contains(name) && agentMode && !(Bool(args, "confirm") || Bool(args, "dryRun")))
-            {
-                return new CommandOutcome(name, true, null, 0,
-                    "Not executed: this command changes the system. Re-send with \"confirm\": true after the user approves (or use \"dryRun\": true to preview).",
-                    new { executed = false });
-            }
-
-            if (agentMode && Mutating.Contains(name) && !Bool(args, "dryRun") && Approver.Value is { } askHuman && askHuman(ApprovalSummary(name, args)) is { } refusal)
-                return new CommandOutcome(name, false, WdiError.UserCancel.ToString(), (int)WdiError.UserCancel, refusal, null);
-            if (agentMode && Mutating.Contains(name) && !Bool(args, "dryRun") && Approver.Value is null && GuardrailPolicy.Current.McpApprovalRequired)
-                return Failure(name, WdiError.PolicyDenied, "Not executed: the guardrail policy requires human approval (mcpRequireApproval), but no approval prompt is available here");
-
-            OperationResult r = name switch
-            {
-                "list" => PlugForgeOperations.List(Bool(args, "all"), Bool(args, "hubs"), logger),
-                "vendor" => PlugForgeOperations.Vendor(PlugForgeOperations.ParseId(Str(args, "vid") ?? throw Missing("vid"), "VID")),
-                "info" => PlugForgeOperations.Info(),
-                "policy" => PlugForgeOperations.ShowPolicy(),
-                "drivers" => PlugForgeOperations.Drivers(Str(args, "class"), Str(args, "provider"), Bool(args, "own"), logger),
-                "driver-remove" => PlugForgeOperations.RemoveDriverPackage(Str(args, "name") ?? throw Missing("name"), Bool(args, "uninstall"), Bool(args, "force"), Bool(args, "dryRun"), logger),
-                "restore" => PlugForgeOperations.Restore(ToRequest(args), Bool(args, "dryRun"), logger),
-                "enable" or "disable" or "restart" => PlugForgeOperations.DeviceControl(name, ToRequest(args), Bool(args, "dryRun"), logger),
-                "remove-device" => PlugForgeOperations.DeviceControl("remove", ToRequest(args), Bool(args, "dryRun"), logger),
-                "tree" => PlugForgeOperations.Tree(logger),
-                "export" => PlugForgeOperations.Export(Str(args, "format") ?? "json", Str(args, "out"), Bool(args, "all"), logger),
-                "inf" => PlugForgeOperations.Inf(ToRequest(args), logger),
-                "check-updates" => PlugForgeOperations.CheckUpdates(logger),
-                "prepare" or "extract" => PlugForgeOperations.Prepare(ToRequest(args), logger),
-                "install" => PlugForgeOperations.Install(ToRequest(args), InstallMode.Install, logger),
-                "replace" => PlugForgeOperations.Install(ToRequest(args), InstallMode.Replace, logger),
-                "reinstall" => PlugForgeOperations.Install(ToRequest(args), InstallMode.Reinstall, logger),
-                "trust-cert" => PlugForgeOperations.TrustCertificate(Str(args, "file") ?? throw Missing("file"), Bool(args, "confirm")),
-                "pack-verify" => PlugForgeOperations.VerifyPack(Str(args, "dir") ?? throw Missing("dir")),
-                "pack-import" => PlugForgeOperations.ImportPack(Str(args, "archive") ?? throw Missing("archive"), Str(args, "sha256") ?? throw Missing("sha256"), Str(args, "out") ?? throw Missing("out"), logger),
-                "cert-list" => PlugForgeOperations.CertList(),
-                "cert-cleanup" => PlugForgeOperations.CertCleanup(Str(args, "thumbprint"), Bool(args, "all"), Bool(args, "confirm"), logger),
-                "restore-backup" => PlugForgeOperations.RestoreBackup(Str(args, "directory") ?? throw Missing("directory"), Bool(args, "confirm"), logger),
-                "harden" => Bool(args, "confirm") ? ElevatedRunner.Harden(logger) : OperationResult.Fail(WdiError.UserCancel, "harden changes ACLs under %ProgramData%; pass confirm"),
-                "audit-verify" => PlugForgeOperations.AuditVerify(Str(args, "file")),
-                "status" => PlugForgeOperations.Status(Str(args, "expectVersion"), Str(args, "expectPolicySha256"), Str(args, "expectSigner"), int.TryParse(Str(args, "minCertDays"), out int minDays) ? minDays : null),
-                "help" => OperationResult.Ok("commands", Catalogue.Select(c => new { command = c.Name, description = c.Description, arguments = c.Args })),
-                _ => OperationResult.Fail(WdiError.InvalidParam, $"Unknown command '{name}'."),
-            };
-            return new CommandOutcome(name, r.Success, r.Success ? null : r.Error.ToString(), r.ErrorCode, r.Message, r.JsonData, r.Count);
+            if (HumanOnly.Contains(name))
+                return Failure(name, WdiError.PolicyDenied, $"'{name}' widens machine trust and is not available to agents; run it from a terminal");
+            if (agentMode) foreach (string key in HumanOnlyArguments)
+                if (args.ContainsKey(key))
+                    return Failure(name, WdiError.PolicyDenied, $"Argument '{key}' is not available to agents");
         }
-        catch (WdiException ex) { return Failure(name, ex.Error, ex.Message); }
-        catch (Exception ex) when (ex is InvalidOperationException or FormatException or JsonException or ArgumentException or NotSupportedException)
+
+        if (Mutating.Contains(name) && agentMode && !(Bool(args, "confirm") || Bool(args, "dryRun")))
         {
-            return Failure(name, WdiError.InvalidParam, ex.Message);
+            return new CommandOutcome(name, true, null, 0,
+                "Not executed: this command changes the system. Re-send with \"confirm\": true after the user approves (or use \"dryRun\": true to preview).",
+                new { executed = false });
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+
+        // Checked before a human is asked to approve it.
+        if (Required.TryGetValue(name, out string[]? required) && required.FirstOrDefault(k => Str(args, k) is null) is { } missing)
+            return Failure(name, WdiError.InvalidParam, $"Missing required argument \"{missing}\"");
+        if (!ToRequest(args).TryGetValue(out DriverRequest? req, out WdiFailure? badRequest)) return Failure(name, badRequest.Error, badRequest.Message);
+
+        if (agentMode && Mutating.Contains(name) && !Bool(args, "dryRun") && Approver.Value is { } askHuman && askHuman(ApprovalSummary(name, args)) is { } refusal)
+            return new CommandOutcome(name, false, WdiError.UserCancel.ToString(), (int)WdiError.UserCancel, refusal, null);
+        if (agentMode && Mutating.Contains(name) && !Bool(args, "dryRun") && Approver.Value is null && GuardrailPolicy.Current.McpApprovalRequired)
+            return Failure(name, WdiError.PolicyDenied, "Not executed: the guardrail policy requires human approval (mcpRequireApproval), but no approval prompt is available here");
+
+        OperationResult r = name switch
         {
-            return Failure(name, WdiError.Access, ex.Message);
-        }
+            "list" => PlugForgeOperations.List(Bool(args, "all"), Bool(args, "hubs"), logger),
+            "vendor" => PlugForgeOperations.Vendor(req.Vid!.Value),
+            "info" => PlugForgeOperations.Info(),
+            "policy" => PlugForgeOperations.ShowPolicy(),
+            "drivers" => PlugForgeOperations.Drivers(Str(args, "class"), Str(args, "provider"), Bool(args, "own"), logger),
+            "driver-remove" => PlugForgeOperations.RemoveDriverPackage(Str(args, "name")!, Bool(args, "uninstall"), Bool(args, "force"), Bool(args, "dryRun"), logger),
+            "restore" => PlugForgeOperations.Restore(req, Bool(args, "dryRun"), logger),
+            "enable" or "disable" or "restart" => PlugForgeOperations.DeviceControl(name, req, Bool(args, "dryRun"), logger),
+            "remove-device" => PlugForgeOperations.DeviceControl("remove", req, Bool(args, "dryRun"), logger),
+            "tree" => PlugForgeOperations.Tree(logger),
+            "export" => PlugForgeOperations.Export(Str(args, "format") ?? "json", Str(args, "out"), Bool(args, "all"), logger),
+            "inf" => PlugForgeOperations.Inf(req, logger),
+            "check-updates" => PlugForgeOperations.CheckUpdates(logger),
+            "prepare" or "extract" => PlugForgeOperations.Prepare(req, logger),
+            "install" => PlugForgeOperations.Install(req, InstallMode.Install, logger),
+            "replace" => PlugForgeOperations.Install(req, InstallMode.Replace, logger),
+            "reinstall" => PlugForgeOperations.Install(req, InstallMode.Reinstall, logger),
+            "trust-cert" => PlugForgeOperations.TrustCertificate(Str(args, "file")!, Bool(args, "confirm")),
+            "pack-verify" => PlugForgeOperations.VerifyPack(Str(args, "dir")!),
+            "pack-import" => PlugForgeOperations.ImportPack(Str(args, "archive")!, Str(args, "sha256")!, Str(args, "out")!, logger),
+            "cert-list" => PlugForgeOperations.CertList(),
+            "cert-cleanup" => PlugForgeOperations.CertCleanup(Str(args, "thumbprint"), Bool(args, "all"), Bool(args, "confirm"), logger),
+            "restore-backup" => PlugForgeOperations.RestoreBackup(Str(args, "directory")!, Bool(args, "confirm"), logger),
+            "harden" => Bool(args, "confirm") ? ElevatedRunner.Harden(logger) : OperationResult.Fail(WdiError.UserCancel, "harden changes ACLs under %ProgramData%; pass confirm"),
+            "audit-verify" => PlugForgeOperations.AuditVerify(Str(args, "file")),
+            "status" => PlugForgeOperations.Status(Str(args, "expectVersion"), Str(args, "expectPolicySha256"), Str(args, "expectSigner"), Int(args, "minCertDays")),
+            "help" => OperationResult.Ok("commands", Catalogue.Select(c => new { command = c.Name, description = c.Description, arguments = c.Args })),
+            _ => OperationResult.Fail(WdiError.InvalidParam, $"Unknown command '{name}'."),
+        };
+        return new CommandOutcome(name, r.Success, r.Success ? null : r.Error.ToString(), r.ErrorCode, r.Message, r.JsonData, r.Count);
     }
 
     // ---- argument handling --------------------------------------------------------------------------------------------
     private static string Canon(string key) => key.Replace("-", "").Replace("_", "").ToLowerInvariant();
 
+    /// <summary>Arguments a command cannot do without.</summary>
+    private static readonly Dictionary<string, string[]> Required = new(StringComparer.Ordinal)
+    {
+        ["vendor"] = ["vid"],
+        ["driver-remove"] = ["name"],
+        ["trust-cert"] = ["file"],
+        ["pack-verify"] = ["dir"],
+        ["pack-import"] = ["archive", "sha256", "out"],
+        ["restore-backup"] = ["directory"],
+    };
+
+    private static readonly HashSet<string> BoolArguments = new(StringComparer.Ordinal)
+    {
+        "all", "hubs", "own", "uninstall", "force", "confirm", "dryRun", "allMatching", "wcid", "noCat", "noSign", "filter", "keepFiles",
+    };
+
+    private static readonly HashSet<string> NumberArguments = new(StringComparer.Ordinal) { "timeoutMs", "minCertDays" };
+
     /// <summary>
-    /// Returns the arguments with canonical names. Unknown names are an error (with the valid list), so a typo such as
-    /// <c>drivr</c> can never be silently ignored.
+    /// Returns the arguments with canonical names and types: afterwards every value is a real string, boolean or number, so reading one cannot fail.
+    /// Unknown names are an error (with the valid list), so a typo such as <c>drivr</c> can never be silently ignored; neither can a value of the
+    /// wrong kind, such as <c>"dryRun": "yes"</c>.
     /// </summary>
-    private static JsonObject Normalize(JsonObject request, string command)
+    internal static Result<JsonObject, WdiFailure> Normalize(JsonObject request, string command)
     {
         string[] valid = [.. Allowed[command], "confirm", "dryRun"];
         var canonical = valid.ToDictionary(Canon, v => v, StringComparer.Ordinal);
@@ -314,8 +338,12 @@ public static class JsonCommands
             {
                 string c = Canon(kv.Key);
                 if (c is "command" or "args") continue;
-                if (c is "confirm" or "dryrun") { result[c == "confirm" ? "confirm" : "dryRun"] = kv.Value?.DeepClone(); continue; }
-                throw new WdiException(WdiError.InvalidParam, $"Unknown property '{kv.Key}' next to \"args\"; put arguments inside \"args\"");
+                if (c is "confirm" or "dryrun")
+                {
+                    if (Put(c == "confirm" ? "confirm" : "dryRun", kv.Value).TryGetError(out WdiFailure? notBool)) return notBool;
+                    continue;
+                }
+                return new WdiFailure(WdiError.InvalidParam, $"Unknown property '{kv.Key}' next to \"args\"; put arguments inside \"args\"");
             }
         }
 
@@ -325,21 +353,30 @@ public static class JsonCommands
             if (c == "command" && ReferenceEquals(source, request)) continue;
             if (Aliases.TryGetValue(c, out string? aliasTarget)) c = Canon(aliasTarget);
             if (!canonical.TryGetValue(c, out string? name))
-                throw new WdiException(WdiError.InvalidParam,
+                return new WdiFailure(WdiError.InvalidParam,
                     $"Unknown argument '{kv.Key}' for '{command}'. Valid: {string.Join(", ", valid)}");
-            result[name] = kv.Value?.DeepClone();
+            if (Put(name, kv.Value).TryGetError(out WdiFailure? badValue)) return badValue;
         }
         return result;
+
+        Result<WdiFailure> Put(string key, JsonNode? value)
+        {
+            if (value is null) return Result.Ok<WdiFailure>();        // null = not given
+            Result<JsonNode, WdiFailure> typed =
+                BoolArguments.Contains(key) ? ReadBool(key, value).Map(b => (JsonNode)JsonValue.Create(b))
+                : NumberArguments.Contains(key) ? ReadInt(key, value).Map(i => (JsonNode)JsonValue.Create(i))
+                : ReadText(key, value).Map(s => (JsonNode)JsonValue.Create(s!)!);
+            return typed.Bind(node => { result[key] = node; return Result.Ok<WdiFailure>(); });
+        }
     }
 
-    private static WdiException Missing(string arg) => new(WdiError.InvalidParam, $"Missing required argument \"{arg}\"");
-
-    public static DriverRequest ToRequest(JsonObject a) => new()
+    /// <summary>The device / driver arguments of a normalized argument object.</summary>
+    internal static Result<DriverRequest, WdiFailure> ToRequest(JsonObject a) => UsbIds.ParseDevice(Str(a, "vid"), Str(a, "pid"), Str(a, "mi")).Map(ids => new DriverRequest
     {
         DeviceId = Str(a, "device"),
-        Vid = Str(a, "vid") is { } v ? PlugForgeOperations.ParseId(v, "VID") : null,
-        Pid = Str(a, "pid") is { } p ? PlugForgeOperations.ParseId(p, "PID") : null,
-        Mi = Str(a, "mi") is { } m ? (byte)PlugForgeOperations.ParseId(m, "MI") : null,
+        Vid = ids.Vid,
+        Pid = ids.Pid,
+        Mi = ids.Mi,
         Serial = Str(a, "serial"),
         Location = Str(a, "location"),
         AllMatching = Bool(a, "allMatching"),
@@ -357,27 +394,41 @@ public static class JsonCommands
         ExternalInf = Str(a, "external"),
         Out = Str(a, "out"),
         Filter = Bool(a, "filter"),
-        TimeoutMs = a["timeoutMs"] is { } t ? t.GetValue<int>() : 120_000,
+        TimeoutMs = Int(a, "timeoutMs") ?? 120_000,
         KeepFiles = Bool(a, "keepFiles"),
         DryRun = Bool(a, "dryRun"),
         Preset = Str(a, "preset"),
         HardwareId = Str(a, "hardwareId"),
-    };
+    });
 
     // Scalars may be given as numbers or strings (a hex VID is often quoted).
-    private static string? Str(JsonObject o, string key) => o[key] switch
+    private static Result<string?, WdiFailure> ReadText(string key, JsonNode? node) => node switch
     {
-        null => null,
+        null => Result.Ok<string?, WdiFailure>(null),
         JsonValue v when v.TryGetValue(out string? s) => s,
         JsonValue v => v.ToString(),
-        _ => throw new FormatException($"\"{key}\" must be a string"),
+        _ => new WdiFailure(WdiError.InvalidParam, $"\"{key}\" must be a string"),
     };
 
-    private static bool Bool(JsonObject o, string key) => o[key] switch
+    private static Result<bool, WdiFailure> ReadBool(string key, JsonNode? node) => node switch
     {
         null => false,
         JsonValue v when v.TryGetValue(out bool b) => b,
-        JsonValue v when v.TryGetValue(out string? s) => bool.TryParse(s, out bool b2) && b2,
-        _ => throw new FormatException($"\"{key}\" must be true or false"),
+        JsonValue v when v.TryGetValue(out string? s) && bool.TryParse(s, out bool b) => b,
+        _ => new WdiFailure(WdiError.InvalidParam, $"\"{key}\" must be true or false"),
     };
+
+    private static Result<int, WdiFailure> ReadInt(string key, JsonNode node) => node switch
+    {
+        JsonValue v when v.TryGetValue(out int i) => i,
+        JsonValue v when v.TryGetValue(out string? s) && int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int i) => i,
+        _ => new WdiFailure(WdiError.InvalidParam, $"\"{key}\" must be a whole number"),
+    };
+
+    // Readers for NORMALIZED arguments: Normalize has already given every value its type.
+    private static string? Str(JsonObject o, string key) => (string?)o[key];
+
+    private static bool Bool(JsonObject o, string key) => (bool?)o[key] ?? false;
+
+    private static int? Int(JsonObject o, string key) => (int?)o[key];
 }

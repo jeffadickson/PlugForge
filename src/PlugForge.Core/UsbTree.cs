@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace PlugForge.Core;
 
@@ -18,11 +19,9 @@ public sealed class UsbTreeNode(DeviceView device, string? parentId)
 public static class UsbTree
 {
     /// <summary>Builds the tree from all present USB devices (hubs, composite parents and root hubs included).</summary>
-    public static IReadOnlyList<UsbTreeNode> Build(IReadOnlyList<UsbDevice>? devices = null)
-    {
-        devices ??= DeviceEnumerator.List(new ListOptions { ListAll = true, ListHubs = true, IncludeRootHubs = true, TrimWhitespace = true });
-        return Build(devices.Select(d => (View: DeviceView.From(d), d.ParentId)).ToList());
-    }
+    public static Result<IReadOnlyList<UsbTreeNode>, WdiFailure> Build(ILogger? logger = null) =>
+        DeviceEnumerator.List(new ListOptions { ListAll = true, ListHubs = true, IncludeRootHubs = true, TrimWhitespace = true }, logger)
+            .Map(devices => Build(devices.Select(d => (View: DeviceView.From(d), d.ParentId)).ToList()));
 
     /// <summary>Pure builder (testable): nodes whose parent is not in the set become roots.</summary>
     public static IReadOnlyList<UsbTreeNode> Build(IReadOnlyList<(DeviceView View, string? ParentId)> items)

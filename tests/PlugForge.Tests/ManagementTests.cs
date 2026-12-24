@@ -40,10 +40,10 @@ public class ManagementTests
             File.WriteAllText(Path.Combine(dir, "oem8.inf"), "[Version]\nProvider=\"Contoso\"\nClass=Net\n");
             File.WriteAllText(Path.Combine(dir, "notoem.inf"), "[Version]\nProvider=\"x\"\n");
             var devices = new[] { new UsbDevice { Vid = 1, Pid = 2, Description = "Dev", DriverInfPath = "oem7.inf" } };
-            var all = DriverStore.List(devices: devices, infDirectory: dir);
+            var all = Ok(DriverStore.List(devices: devices, infDirectory: dir)).Packages;
             Assert.Equal(["oem7.inf", "oem8.inf"], all.Select(p => p.PublishedName));
             Assert.Single(all[0].Devices);
-            Assert.Single(DriverStore.List("net", infDirectory: dir));
+            Assert.Single(Ok(DriverStore.List("net", infDirectory: dir)).Packages);
             Assert.True(DriverStore.IsOwnProvider(all[0].Provider));
             Assert.False(DriverStore.IsOwnProvider(all[1].Provider));
         }
@@ -111,7 +111,7 @@ public class ManagementTests
     [Fact]
     public void Preset_and_ini_files_parse_like_zadig()
     {
-        var preset = IniFiles.ParsePreset("# c\n[device]\n  Description = \"Sample Device\"\n  VID = 0xABCD\n  PID = 0x1234\n  MI = 0x01\n  GUID = \"{11111111-2222-3333-4444-555555555555}\"\n");
+        var preset = Ok(IniFiles.ParsePreset("# c\n[device]\n  Description = \"Sample Device\"\n  VID = 0xABCD\n  PID = 0x1234\n  MI = 0x01\n  GUID = \"{11111111-2222-3333-4444-555555555555}\"\n"));
         Assert.Equal("Sample Device", preset.Description);
         Assert.Equal((ushort)0xABCD, preset.Vid);
         Assert.Equal((ushort)0x1234, preset.Pid);
@@ -149,11 +149,11 @@ public class ManagementTests
     public void Update_check_parses_the_github_release()
     {
         string json = """{"tag_name":"v1.5.1","html_url":"https://x/y","published_at":"2024-06-13","body":"notes","assets":[{"name":"zadig-2.9.exe"}]}""";
-        var r = UpdateCheck.Parse(json);
+        var r = Ok(UpdateCheck.Parse(json));
         Assert.Equal("2.9", r.LatestZadig);
         Assert.Equal("v1.5.1", r.LatestLibwdi);
         Assert.False(r.UpdateAvailable);
-        Assert.True(UpdateCheck.Parse(json.Replace("2.9", "3.0")).UpdateAvailable);
+        Assert.True(Ok(UpdateCheck.Parse(json.Replace("2.9", "3.0"))).UpdateAvailable);
         Assert.True(UpdateCheck.IsNewer("2.10", "2.9"));
         Assert.False(UpdateCheck.IsNewer("2.9", "2.9"));
     }

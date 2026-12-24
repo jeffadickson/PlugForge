@@ -1,0 +1,3 @@
+[submodule "external/RailwayForge"]
+	path = external/RailwayForge
+	url = https://github.com/jeffadickson/RailwayForge.git

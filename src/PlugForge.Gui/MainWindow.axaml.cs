@@ -1,3 +1,4 @@
+using PlugForge.Core;
 using System.Collections.Specialized;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
@@ -82,17 +83,13 @@ public sealed partial class MainWindow : Window
     private async void OnCopyLog(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel vm || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
-        await clipboard.SetTextAsync(vm.LogAsText());
-        vm.StatusText = "Log copied.";
+        vm.StatusText = (await Attempt.DoAsync("Could not copy the log", () => clipboard.SetTextAsync(vm.LogAsText()))).Match(() => "Log copied.", f => f.Message);
     }
 
     private async void OnCopyId(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel vm || vm.IdText.Length == 0) return;
         if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-        {
-            await clipboard.SetTextAsync(vm.IdText);
-            vm.StatusText = $"Copied {vm.IdText}.";
-        }
+            vm.StatusText = (await Attempt.DoAsync("Could not copy the ID", () => clipboard.SetTextAsync(vm.IdText))).Match(() => $"Copied {vm.IdText}.", f => f.Message);
     }
 }

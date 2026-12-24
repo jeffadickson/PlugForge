@@ -21,8 +21,10 @@ jobs:
       DOTNET_NOLOGO: 'true'
       DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
     steps:
-      - name: Check out PlugForge
+      - name: Check out PlugForge (with the RailwayForge submodule)
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Check out Lacquer (private repository)
         uses: actions/checkout@v4
@@ -31,10 +33,12 @@ jobs:
           token: ${{ secrets.LACQUER_TOKEN }}
           path: lacquer
 
-      - name: Set up .NET 10
+      - name: Set up .NET 10 (target) and .NET 11 (builds RailwayForge)
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Work out the version from the tag
         id: version

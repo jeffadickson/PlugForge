@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -36,7 +35,11 @@ public static class ElevatedRunner
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PlugForge", "runner");
 
     // ---- status -------------------------------------------------------------------------------------------------------
-    public static bool IsInstalled => RunSchtasks(["/Query", "/TN", TaskName], out _, out int code) && code == 0;
+    /// <summary>Whether the task exists. A failure means Windows could not be asked, which is not the same as "no".</summary>
+    public static Result<bool, WdiFailure> QueryInstalled() => RunSchtasks("/Query", "/TN", TaskName).Map(p => p.ExitCode == 0);
+
+    /// <summary>True when the runner can be used; a task that cannot be queried cannot be used either.</summary>
+    public static bool IsInstalled => QueryInstalled().Recover(false);
 
     // ---- setup / remove (elevated) ------------------------------------------------------------------------------------
     /// <summary>
@@ -45,15 +48,16 @@ public static class ElevatedRunner
     /// <paramref name="system"/>: runs as SYSTEM and serves exactly the listed <paramref name="allowUsers"/> (DOMAIN\name or name),
     /// for managed machines where there is no single interactive installer (Intune / SCCM run setup as SYSTEM).
     /// </summary>
-    public static OperationResult Setup(string? exePath = null, ILogger? logger = null, bool system = false, IReadOnlyList<string>? allowUsers = null, bool allowBroadGroup = false)
+    public static OperationResult Setup(string? exePath = null, ILogger? logger = null, bool system = false, IReadOnlyList<string>? allowUsers = null, bool allowBroadGroup = false) => Attempt.Operation(() =>
     {
         logger ??= NullLogger.Instance;
         if (!SystemInfo.IsElevated())
             return OperationResult.Fail(WdiError.NeedsAdmin, "Run `plugforge elevated setup` once from an elevated (administrator) prompt.");
         if (GuardrailPolicy.Current.ReadOnly)
-            return OperationResult.Fail(WdiError.PolicyDenied, "Denied by guardrail policy: policy is read-only");
+            return OperationResult.Fail(WdiError.PolicyDenied, "Denied by guardrail policy: " + GuardrailPolicy.Current.ReadOnlyReason);
 
-        string exe = exePath ?? Environment.ProcessPath ?? throw new WdiException(WdiError.NotFound, "Cannot determine the plugforge executable path");
+        string? exe = exePath ?? Environment.ProcessPath;
+        if (exe is null) return OperationResult.Fail(WdiError.NotFound, "Cannot determine the plugforge executable path");
         using WindowsIdentity me = WindowsIdentity.GetCurrent();
 
         // Who may use the runner.
@@ -64,19 +68,17 @@ public static class ElevatedRunner
                 return OperationResult.Fail(WdiError.InvalidParam, "SYSTEM mode needs at least one --allow-user (DOMAIN\\name): nobody is trusted by default");
             foreach (string u in allowUsers)
             {
-                try
-                {
-                    var sid = new NTAccount(u).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier ?? throw new IdentityNotMappedException();
-                    if ((IsBroadPrincipal(sid.Value) || !IsSingleUser(sid)) && !allowBroadGroup)
-                        return OperationResult.Fail(WdiError.PolicyDenied, $"'{u}' is not a single user account (a group, a well-known group, or unresolvable): every member would get administrator actions through the runner. Name specific user accounts, or pass --allow-broad-group if you really mean it.");
-                    allowed.Add((sid, u));
-                }
-                catch (IdentityNotMappedException) { return OperationResult.Fail(WdiError.NotFound, $"User '{u}' could not be resolved"); }
+                if (!Attempt.Get(() => (SecurityIdentifier)new NTAccount(u).Translate(typeof(SecurityIdentifier))).TryGetValue(out SecurityIdentifier? sid, out WdiFailure? unresolved))
+                    return OperationResult.Fail(WdiError.NotFound, $"User '{u}' could not be resolved ({unresolved.Cause?.Message ?? unresolved.Message})");
+                if ((IsBroadPrincipal(sid.Value) || !IsSingleUser(sid)) && !allowBroadGroup)
+                    return OperationResult.Fail(WdiError.PolicyDenied, $"'{u}' is not a single user account (a group, a well-known group, or unresolvable): every member would get administrator actions through the runner. Name specific user accounts, or pass --allow-broad-group if you really mean it.");
+                allowed.Add((sid, u));
             }
         }
         else
         {
-            allowed.Add((me.User ?? throw new WdiException(WdiError.Other, "Cannot determine the current user SID"), me.Name));
+            if (me.User is null) return OperationResult.Fail(WdiError.Other, "Cannot determine the current user SID");
+            allowed.Add((me.User, me.Name));
         }
 
         // Lock down %ProgramData%\PlugForge first: policy and audit must be outside the unprivileged user's reach.
@@ -88,7 +90,8 @@ public static class ElevatedRunner
         {
             string installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PlugForge");
             logger.LogInformation("'{Exe}' is writable by non-administrators; copying the application to '{Dir}'", exe, installDir);
-            exe = InstallApplicationCopy(Path.GetDirectoryName(exe)!, installDir, Path.GetFileName(exe));
+            if (!InstallApplicationCopy(Path.GetDirectoryName(exe)!, installDir, Path.GetFileName(exe)).TryGetValue(out exe, out WdiFailure? notCopied))
+                return notCopied.While($"could not copy the application to '{installDir}'");
             if (!Security.IsTrustedFile(exe))
                 return OperationResult.Fail(WdiError.Access, $"'{installDir}' is not protected against non-administrators; refusing to register a privileged task for it");
         }
@@ -117,35 +120,34 @@ public static class ElevatedRunner
         File.WriteAllText(xmlPath, xml, Encoding.Unicode);
         try
         {
-            if (!RunSchtasks(["/Create", "/TN", TaskName, "/XML", xmlPath, "/F"], out string output, out int code) || code != 0)
-                return OperationResult.Fail(WdiError.Other, "schtasks /Create failed: " + output.Trim());
+            if (Schtasks("/Create", "/TN", TaskName, "/XML", xmlPath, "/F").TryGetError(out WdiFailure? notCreated)) return notCreated.While("schtasks /Create failed");
         }
-        finally { File.Delete(xmlPath); }
+        finally { Attempt.Do("could not remove the temporary task definition", () => File.Delete(xmlPath)).Tolerate(logger); }
 
         string who = string.Join(", ", allowed.Select(a => a.Name));
-        AuditLog.Write("elevated-setup", "succeeded", new { users = who, exe, dir, system }, logger);
+        AuditLog.Note("elevated-setup", "succeeded", new { users = who, exe, dir, system }, logger);
         return OperationResult.Ok($"Installed scheduled task '{TaskName}' ({(system ? "SYSTEM" : "as the installing user")}) for {who}. `plugforge elevated run` now works without a UAC prompt.",
             new { task = TaskName, users = who, system, exe, requestDirectory = dir });
-    }
+    });
 
 
     private const int MaxAppFiles = 2000;
 
     /// <summary>Copies the application (not the user's build folder) to an administrator-only location and returns the new exe path.</summary>
-    private static string InstallApplicationCopy(string sourceDir, string installDir, string exeName)
+    private static Result<string, WdiFailure> InstallApplicationCopy(string sourceDir, string installDir, string exeName) => Attempt.Run<string>(() =>
     {
         System.IO.Directory.CreateDirectory(installDir);
         int count = 0;
         foreach (string file in System.IO.Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
         {
             if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
-            if (++count > MaxAppFiles) throw new WdiException(WdiError.Overflow, "Application folder has too many files");
+            if (++count > MaxAppFiles) return new WdiFailure(WdiError.Overflow, "Application folder has too many files");
             string target = Path.Combine(installDir, Path.GetRelativePath(sourceDir, file));
             System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, overwrite: true);
         }
         return Path.Combine(installDir, exeName);
-    }
+    });
 
     /// <summary>
     /// <c>harden</c>: makes <c>%ProgramData%\PlugForge</c> administrator-owned and read-only for users, with an append-only
@@ -156,7 +158,7 @@ public static class ElevatedRunner
         if (!SystemInfo.IsElevated())
             return OperationResult.Fail(WdiError.NeedsAdmin, "Run `plugforge harden` from an elevated (administrator) prompt.");
         string root = Path.GetDirectoryName(Directory_)!;
-        try
+        return Attempt.Get(() =>
         {
             System.IO.Directory.CreateDirectory(root);
             var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -183,81 +185,91 @@ public static class ElevatedRunner
             fileAcl.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, AccessControlType.Allow));
             fileAcl.AddAccessRule(new FileSystemAccessRule(usersSid,
                 FileSystemRights.ReadData | FileSystemRights.ReadAttributes | FileSystemRights.Synchronize, AccessControlType.Allow));
-            bool eventSource = AuditLog.RegisterEventSource();
+            bool eventSource = !AuditLog.RegisterEventSource().TryGetError(out WdiFailure? notMirrored);
             new FileInfo(audit).SetAccessControl(fileAcl);
 
-            AuditLog.Write("harden", "succeeded", new { root }, logger);
-            return OperationResult.Ok($"'{root}' is now administrator-owned; users can only read the policy and the audit log" + (eventSource ? "; audit entries are mirrored to the Application event log (source PlugForge)." : "."), new { root, eventSource });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return OperationResult.Fail(WdiError.Access, "Could not harden the data directory: " + ex.Message);
-        }
+            if (AuditLog.Record("harden", "succeeded", new { root }, logger).TryGetError(out WdiFailure? notRecorded))
+                return notRecorded.While($"'{root}' was locked down, but the audit log in it cannot be written");
+            return OperationResult.Ok($"'{root}' is now administrator-owned; users can only read the policy and the audit log" +
+                (eventSource ? "; audit entries are mirrored to the Application event log (source PlugForge)." : $". Audit entries are NOT mirrored to the Application event log: {notMirrored!.Message}"), new { root, eventSource });
+        }).Match(r => r, f => OperationResult.Fail(WdiError.Access, "Could not harden the data directory: " + f.Message));
     }
 
     public static OperationResult Remove(ILogger? logger = null)
     {
         if (!SystemInfo.IsElevated())
             return OperationResult.Fail(WdiError.NeedsAdmin, "Run `plugforge elevated remove` from an elevated (administrator) prompt.");
-        RunSchtasks(["/Delete", "/TN", TaskName, "/F"], out string output, out int code);
-        try { if (System.IO.Directory.Exists(Directory_)) System.IO.Directory.Delete(Directory_, recursive: true); }
-        catch (IOException) { }
-        AuditLog.Write("elevated-remove", code == 0 ? "succeeded" : "failed", new { output }, logger);
-        return code == 0 ? OperationResult.Ok("Scheduled task removed.") : OperationResult.Fail(WdiError.NotFound, "Task was not installed: " + output.Trim());
+        bool kept = Schtasks("/Delete", "/TN", TaskName, "/F").TryGetError(out WdiFailure? notDeleted);
+        // The request folder holds the record of who is trusted: a leftover one must be reported, not forgotten.
+        bool leftover = Attempt.Do($"the runner folder '{Directory_}' could not be deleted", () => { if (System.IO.Directory.Exists(Directory_)) System.IO.Directory.Delete(Directory_, recursive: true); })
+            .TryGetError(out WdiFailure? folder);
+        AuditLog.Note("elevated-remove", kept || leftover ? "failed" : "succeeded", new { task = notDeleted?.Message, folder = folder?.Message }, logger);
+        if (kept) return OperationResult.Fail(notDeleted!.ExitCode is null ? notDeleted.Error : WdiError.NotFound, "Task was not removed (is it installed?): " + notDeleted.Message + (leftover ? "; " + folder!.Message : ""));
+        return leftover ? OperationResult.Fail(folder!.Error, "Scheduled task removed, but " + folder.Message) : OperationResult.Ok("Scheduled task removed.");
     }
 
     // ---- client (unelevated) ------------------------------------------------------------------------------------------
     /// <summary>Sends a JSON command (any form <see cref="JsonCommands"/> accepts) to the elevated task and waits for the result JSON.</summary>
-    public static string Run(string json, TimeSpan? timeout = null, ILogger? logger = null)
+    public static Result<string, WdiFailure> Run(string json, TimeSpan? timeout = null, ILogger? logger = null)
     {
         logger ??= NullLogger.Instance;
-        if (!IsInstalled)
-            throw new WdiException(WdiError.NeedsAdmin,
+        if (!QueryInstalled().TryGetValue(out bool installed, out WdiFailure? unknown)) return unknown.While("cannot tell whether the elevated runner is installed");
+        if (!installed)
+            return new WdiFailure(WdiError.NeedsAdmin,
                 "The elevated runner is not installed. Run `plugforge elevated setup` once from an administrator prompt (or run this command elevated).");
 
-        string dir = UserDirectory(WindowsIdentity.GetCurrent().User?.Value ?? throw new WdiException(WdiError.Other, "Cannot determine the current user SID"));
+        using WindowsIdentity me = WindowsIdentity.GetCurrent();
+        if (me.User is null) return new WdiFailure(WdiError.Other, "Cannot determine the current user SID");
+        string dir = UserDirectory(me.User.Value);
         string id = Guid.NewGuid().ToString("N");
         string request = Path.Combine(dir, $"request.{id}.json");
         string result = Path.Combine(dir, $"result.{id}.json");
-        try
-        {
-            File.WriteAllText(request + ".tmp", json, new UTF8Encoding(false));
-            File.Move(request + ".tmp", request);      // atomic publish: serve only sees complete files
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            throw new WdiException(WdiError.Access, "Cannot write to the runner request directory; was `elevated setup` run by this user?", ex);
-        }
+        if (Attempt.Do(() =>
+            {
+                File.WriteAllText(request + ".tmp", json, new UTF8Encoding(false));
+                File.Move(request + ".tmp", request);      // atomic publish: serve only sees complete files
+            }).TryGetError(out WdiFailure? notQueued))
+            return notQueued with { Message = $"Cannot write to the runner request directory; was `elevated setup` run by this user? ({notQueued.Message})" };
 
         logger.LogDebug("elevated request {Id} queued; starting task", id);
-        if (!RunSchtasks(["/Run", "/TN", TaskName], out string output, out int code) || code != 0)
-        {
-            File.Delete(request);
-            throw new WdiException(WdiError.Other, "Could not start the elevated task: " + output.Trim());
-        }
+        if (Schtasks("/Run", "/TN", TaskName).TryGetError(out WdiFailure? notStarted))
+            return notStarted with { Message = "Could not start the elevated task: " + notStarted.Message + Withdraw() };
 
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromMinutes(5));
         while (DateTime.UtcNow < deadline)
         {
             if (File.Exists(result))
             {
-                string text = ReadWhenReady(result);
-                try { File.Delete(result); } catch (IOException) { }
+                if (!ReadWhenReady(result).TryGetValue(out string? text, out WdiFailure? unread))
+                    return unread.While("the elevated runner finished, but its result could not be read (see the audit log for the outcome)");
+                Attempt.Do("could not delete the runner's result file", () => File.Delete(result)).Tolerate(logger);
                 logger.LogDebug("elevated request {Id} completed", id);
                 return text;
             }
             Thread.Sleep(150);
         }
-        try { File.Delete(request); } catch (IOException) { }
-        throw new WdiException(WdiError.Timeout, "Timed out waiting for the elevated runner");
+        return new WdiFailure(WdiError.Timeout, "Timed out waiting for the elevated runner" + Withdraw());
+
+        // Takes the request back. When that is not possible the caller must know that the change may still happen.
+        string Withdraw()
+        {
+            if (!File.Exists(request)) return "; it already picked the request up, so the change may still be made (check `plugforge list` and the audit log before retrying)";
+            return Attempt.Do(() => File.Delete(request)).Match(() => "; the request was withdrawn, nothing was changed",
+                f => $"; the request could not be withdrawn ({f.Message}), so the change may still be made later");
+        }
     }
 
     /// <summary>
     /// Forwards one driver command to the elevated runner and converts its JSON reply back into an <see cref="OperationResult"/>.
     /// </summary>
-    internal static OperationResult Delegate(string command, DriverRequest r, ILogger logger)
+    internal static OperationResult Delegate(string command, DriverRequest r, ILogger logger) => DelegateJson(RequestJson(command, r), logger);
+
+    /// <summary>The request as the runner's JSON command. Every field a person can set must be here: the runner cannot do what it is not told.</summary>
+    internal static JsonObject RequestJson(string command, DriverRequest r)
     {
-        var node = new JsonObject
+        // The runner works in another folder: a relative path must be resolved here, where the user typed it.
+        static string? Full(string? path) => string.IsNullOrWhiteSpace(path) ? null : Path.GetFullPath(path);
+        return new JsonObject
         {
             ["command"] = command,
             ["device"] = r.DeviceId,
@@ -277,29 +289,34 @@ public static class ElevatedRunner
             ["noCat"] = r.NoCat,
             ["noSign"] = r.NoSign,
             ["certSubject"] = r.CertSubject,
-            ["driverPack"] = r.DriverPack,
-            ["external"] = r.ExternalInf,
-            ["out"] = r.Out,
+            ["driverPack"] = Full(r.DriverPack),
+            ["external"] = Full(r.ExternalInf),
+            ["preset"] = Full(r.Preset),
+            ["out"] = Full(r.Out),
             ["filter"] = r.Filter,
             ["timeoutMs"] = r.TimeoutMs,
             ["keepFiles"] = r.KeepFiles,
         };
-        return DelegateJson(node, logger);
     }
 
     /// <summary>Sends a prepared command object (it must carry "command") and converts the reply.</summary>
     internal static OperationResult DelegateJson(JsonObject node, ILogger logger)
     {
         logger.LogInformation("Not elevated: delegating '{Command}' to the elevated runner (no UAC prompt)", node["command"]);
-        string reply = Run(node.ToJsonString(), logger: logger);
+        return Run(node.ToJsonString(), logger: logger).Bind(ParseReply).Match(r => r, f => f);
+    }
+
+    /// <summary>Reads the runner's reply. One that is not in the expected shape says nothing about the change, so it is a failure, never a success.</summary>
+    internal static Result<OperationResult, WdiFailure> ParseReply(string reply) => Attempt.Get("the elevated runner sent an unreadable reply (see the audit log for the outcome)", () =>
+    {
         using JsonDocument doc = JsonDocument.Parse(reply);
         JsonElement e = doc.RootElement;
-        bool ok = e.TryGetProperty("success", out JsonElement s) && s.GetBoolean();
+        bool ok = e.GetProperty("success").GetBoolean();
         WdiError error = e.TryGetProperty("errorCode", out JsonElement c) ? (WdiError)c.GetInt32() : WdiError.Other;
         string message = e.TryGetProperty("message", out JsonElement m) ? m.GetString() ?? "" : "";
-        object? data = e.TryGetProperty("data", out JsonElement d) ? JsonSerializer.Deserialize<JsonElement>(d.GetRawText()) : null;
+        object? data = e.TryGetProperty("data", out JsonElement d) ? d.Clone() : null;
         return new OperationResult(ok, ok ? WdiError.Success : error, message, data);
-    }
+    });
 
     // ---- server (runs elevated, from the scheduled task) --------------------------------------------------------------
     /// <summary>
@@ -316,53 +333,55 @@ public static class ElevatedRunner
     private static readonly System.Text.RegularExpressions.Regex RequestId = new("^[0-9a-f]{32}$", System.Text.RegularExpressions.RegexOptions.Compiled);
     private const long MaxRequestBytes = 1024 * 1024;
 
-    /// <summary>Processes every pending request file, then returns the number handled.</summary>
-    public static int Serve(ILogger? logger = null)
+    /// <summary>Processes every pending request file, then returns the number handled. A failure means it refused to serve at all.</summary>
+    public static Result<int, WdiFailure> Serve(ILogger? logger = null)
     {
         logger ??= NullLogger.Instance;
+        return ServeAll(logger).TapError(f => f.Log(logger, LogLevel.Error));
+    }
 
+    private static Result<int, WdiFailure> ServeAll(ILogger logger)
+    {
         // From here on only machine-protected inputs count: no environment overrides, no per-user policy or audit file.
         GuardrailPolicy.TrustedOnly = true;
         AuditLog.TrustedMode = true;
 
         if (!SystemInfo.IsElevated())
-        {
-            logger.LogError("`elevated serve` must run elevated (it is started by the scheduled task)");
-            return 0;
-        }
+            return new WdiFailure(WdiError.NeedsAdmin, "`elevated serve` must run elevated (it is started by the scheduled task)");
 
         foreach (string name in DangerousEnvironment)
         {
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)))
             {
-                logger.LogError("Refusing to serve: environment variable {Name} is set", name);
-                AuditLog.Write("elevated-serve", "refused", new { reason = "dangerous environment variable", name }, logger);
-                return 0;
+                AuditLog.Note("elevated-serve", "refused", new { reason = "dangerous environment variable", name }, logger);
+                return new WdiFailure(WdiError.PolicyDenied, $"Refusing to serve: environment variable {name} is set");
             }
         }
 
         string? self = Environment.ProcessPath;
         if (self is null || !Security.IsTrustedFile(self))
         {
-            logger.LogError("Refusing to serve: '{Exe}' is not in an administrator-only location", self);
-            AuditLog.Write("elevated-serve", "refused", new { reason = "program is writable by non-administrators", exe = self }, logger);
-            return 0;
+            AuditLog.Note("elevated-serve", "refused", new { reason = "program is writable by non-administrators", exe = self }, logger);
+            return new WdiFailure(WdiError.PolicyDenied, $"Refusing to serve: '{self}' is not in an administrator-only location");
         }
 
-        string dir = Directory_;
-        HashSet<string> trustedSids = ReadTrustedSids(dir);
-        if (trustedSids.Count == 0)
+        if (!ReadRecord().TryGetValue(out RunnerRecord? record, out WdiFailure? noRecord))
         {
-            logger.LogError("No trusted user recorded in {Dir}; run `elevated setup`", dir);
-            return 0;
+            AuditLog.Note("elevated-serve", "refused", new { reason = noRecord.Message }, logger);
+            return noRecord.While("Refusing to serve: the list of trusted users is unavailable");
         }
+        if (record.Sids.Count == 0) return new WdiFailure(WdiError.NotFound, $"No trusted user recorded in {Directory_}; run `elevated setup`");
         var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
 
         int handled = 0;
-        foreach (string trusted in trustedSids)
+        foreach (string trusted in record.Sids)
         {
             string udir = UserDirectory(trusted);
-            if (System.IO.Directory.Exists(udir)) handled += ServeUserDirectory(udir, trusted, adminsSid, logger);
+            if (!System.IO.Directory.Exists(udir)) continue;
+            // One user's folder that cannot be served must not keep the others waiting.
+            if (Attempt.Get(() => ServeUserDirectory(udir, trusted, adminsSid, logger)).TryGetValue(out int count, out WdiFailure? notServed)) { handled += count; continue; }
+            notServed.While($"requests of {trusted} were not served").Log(logger, LogLevel.Error);
+            AuditLog.Note("elevated-serve", "failed", new { user = trusted, reason = notServed.Message }, logger);
         }
         return handled;
     }
@@ -376,62 +395,61 @@ public static class ElevatedRunner
             string id = Path.GetFileName(request)["request.".Length..^".json".Length];
             if (!RequestId.IsMatch(id)) continue;             // only ids this client generates: no path tricks, no odd file names
             string claimed = Path.Combine(dir, $"claimed.{id}.json");
-            try { File.Move(request, claimed); }              // atomic claim: parallel task instances never double-run
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            // Atomic claim: parallel task instances never double-run. "Not found" means another instance was faster, which is fine.
+            if (Attempt.Do($"request {id} could not be claimed", () => File.Move(request, claimed)).TryGetError(out WdiFailure? notClaimed))
+            {
+                notClaimed.Log(logger, notClaimed.Error == WdiError.NotFound ? LogLevel.Debug : LogLevel.Error);
+                continue;
+            }
             AuditLog.RequestId.Value = id;
-            Security.RequesterProfileRoot.Value = Security.ProfileRootOf(expectedSid) ?? "";   // unknown profile = deny (fail closed)
+            Security.RequesterProfileRoot.Value = Security.ProfileRootOf(expectedSid).OrFallback("", logger);   // unknown profile = deny (fail closed)
 
-            string output;
             string? ownerValue = null;
-            try
+            string output = Attempt.Get(() =>
             {
                 var info = new FileInfo(claimed);
                 SecurityIdentifier? owner = info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
                 ownerValue = owner?.Value;
                 if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxRequestBytes)
                 {
-                    AuditLog.Write("elevated-serve", "denied", new { id, owner = ownerValue, reason = "link or oversized request" }, logger);
-                    output = Failure(WdiError.InvalidParam, "Request file is a link or larger than 1 MB");
+                    AuditLog.Note("elevated-serve", "denied", new { id, owner = ownerValue, reason = "link or oversized request" }, logger);
+                    return Failure(WdiError.InvalidParam, "Request file is a link or larger than 1 MB");
                 }
-                else if (owner is null || !(string.Equals(owner.Value, expectedSid, StringComparison.OrdinalIgnoreCase) || owner == adminsSid))
+                if (owner is null || !(string.Equals(owner.Value, expectedSid, StringComparison.OrdinalIgnoreCase) || owner == adminsSid))
                 {
-                    AuditLog.Write("elevated-serve", "denied", new { id, owner = ownerValue, reason = "request not owned by the trusted user" }, logger);
-                    output = Failure(WdiError.Access, "Request file is not owned by the trusted user");
+                    AuditLog.Note("elevated-serve", "denied", new { id, owner = ownerValue, reason = "request not owned by the trusted user" }, logger);
+                    return Failure(WdiError.Access, "Request file is not owned by the trusted user");
                 }
-                else
-                {
-                    // Already-confirmed by the caller; the (machine-protected) guardrail policy still applies.
-                    AuditLog.Write("elevated-serve", "accepted", new { id, owner = ownerValue }, logger);
-                    JsonCommands.RefuseHumanOnly.Value = true;
-                    output = JsonCommands.Run(File.ReadAllText(claimed), requireConfirm: false, logger);
-                }
-            }
-            catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException))
+                // Already-confirmed by the caller; the (machine-protected) guardrail policy still applies.
+                AuditLog.Note("elevated-serve", "accepted", new { id, owner = ownerValue }, logger);
+                JsonCommands.RefuseHumanOnly.Value = true;
+                return JsonCommands.Run(File.ReadAllText(claimed), requireConfirm: false, logger);
+            }).Recover(f =>
             {
                 // Whatever one user's request throws, it must only fail THAT request, never stop the runner for everybody else.
                 // The requester gets only the exception type; the detail (paths, system messages) stays in the elevated process's log and audit trail.
-                logger.LogError("Request {Id} failed unexpectedly: {Type}: {Message}", id, ex.GetType().Name, ex.Message);
-                AuditLog.Write("elevated-serve", "failed", new { id, exception = ex.GetType().Name, reason = ex.Message }, logger);
-                output = Failure(WdiError.Other, $"The request failed unexpectedly ({ex.GetType().Name}); see the audit log on this machine for details");
-            }
+                string type = f.Cause?.GetType().Name ?? f.Error.ToString();
+                f.While($"Request {id} failed unexpectedly").Log(logger, LogLevel.Error);
+                AuditLog.Note("elevated-serve", "failed", new { id, exception = type, reason = f.Message }, logger);
+                return Failure(WdiError.Other, $"The request failed unexpectedly ({type}); see the audit log on this machine for details");
+            });
 
             // CreateNew: never write through a pre-planted file or link; the final move replaces a link rather than following it.
             // A user who plants something unmovable (e.g. a directory named result.<id>.json) must only lose their OWN request, never stop
             // the runner for everybody else, so publishing is fully contained.
             string tmp = Path.Combine(dir, $"result.{id}.{Guid.NewGuid():N}.tmp");
-            try
+            if (Attempt.Do(() =>
+                {
+                    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        fs.Write(new UTF8Encoding(false).GetBytes(output));
+                    File.Move(tmp, Path.Combine(dir, $"result.{id}.json"), overwrite: true);
+                }).TryGetError(out WdiFailure? unpublished))
             {
-                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    fs.Write(new UTF8Encoding(false).GetBytes(output));
-                File.Move(tmp, Path.Combine(dir, $"result.{id}.json"), overwrite: true);
+                unpublished.While($"Could not publish the result of request {id}").Log(logger, LogLevel.Error);
+                AuditLog.Note("elevated-serve", "failed", new { id, reason = "result could not be published: " + unpublished.Message }, logger);
+                Attempt.Do($"'{tmp}' was left behind", () => File.Delete(tmp)).Tolerate(logger);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                logger.LogError("Could not publish the result of request {Id}: {Message}", id, ex.Message);
-                AuditLog.Write("elevated-serve", "failed", new { id, reason = "result could not be published: " + ex.Message }, logger);
-                try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
-            }
-            try { File.Delete(claimed); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            Attempt.Do($"'{claimed}' was left behind", () => File.Delete(claimed)).Tolerate(logger);
             JsonCommands.RefuseHumanOnly.Value = false;
             AuditLog.RequestId.Value = null;
             Security.RequesterProfileRoot.Value = null;
@@ -509,8 +527,26 @@ public static class ElevatedRunner
     }
 
 
-    /// <summary>The SIDs that may use the runner (empty when it is not set up).</summary>
-    internal static IReadOnlyCollection<string> TrustedUsers() => ReadTrustedSids(Directory_);
+    /// <summary>Who <c>elevated setup</c> trusted, and whether the task runs as SYSTEM.</summary>
+    internal sealed record RunnerRecord(IReadOnlyCollection<string> Sids, bool System);
+
+    /// <summary>Reads the trust record. <see cref="WdiError.NotFound"/> means the runner was never set up; every other failure means it cannot be known.</summary>
+    internal static Result<RunnerRecord, WdiFailure> ReadRecord(string? directory = null)
+    {
+        string file = Path.Combine(directory ?? Directory_, OwnerFile);
+        if (!File.Exists(file)) return new WdiFailure(WdiError.NotFound, $"'{file}' does not exist; run `elevated setup`");
+        return Attempt.Get($"'{file}' cannot be read", () =>
+        {
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(file));
+            JsonElement root = doc.RootElement;
+            var sids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("sids", out JsonElement arr) && arr.ValueKind == JsonValueKind.Array)
+                foreach (JsonElement e in arr.EnumerateArray())
+                    if (e.GetString() is { Length: > 0 } s) sids.Add(s);
+            if (root.TryGetProperty("sid", out JsonElement single) && single.GetString() is { Length: > 0 } one) sids.Add(one);
+            return new RunnerRecord(sids, root.TryGetProperty("system", out JsonElement system) && system.ValueKind == JsonValueKind.True);
+        });
+    }
 
     /// <summary>True for well-known SIDs that stand for many people (Everyone, Authenticated Users, Users, Interactive, any Domain Users).</summary>
     internal static bool IsBroadPrincipal(string sid) =>
@@ -523,32 +559,12 @@ public static class ElevatedRunner
     /// <summary>True only when the SID resolves to a single USER account (SidTypeUser): groups, well-known groups, aliases and unresolvable SIDs are not.</summary>
     internal static bool IsSingleUser(SecurityIdentifier sid)
     {
-        try
-        {
-            byte[] bytes = new byte[sid.BinaryLength];
-            sid.GetBinaryForm(bytes, 0);
-            var name = new System.Text.StringBuilder(256);
-            var domain = new System.Text.StringBuilder(256);
-            uint nl = 256, dl = 256;
-            return LookupAccountSidW(null, bytes, name, ref nl, domain, ref dl, out int use) && use == 1;
-        }
-        catch (Exception ex) when (ex is ArgumentException or System.Runtime.InteropServices.ExternalException) { return false; }
-    }
-
-    private static HashSet<string> ReadTrustedSids(string dir)
-    {
-        var sids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, OwnerFile)));
-            JsonElement root = doc.RootElement;
-            if (root.TryGetProperty("sids", out JsonElement arr) && arr.ValueKind == JsonValueKind.Array)
-                foreach (JsonElement e in arr.EnumerateArray())
-                    if (e.GetString() is { Length: > 0 } s) sids.Add(s);
-            if (root.TryGetProperty("sid", out JsonElement single) && single.GetString() is { Length: > 0 } one) sids.Add(one);
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or KeyNotFoundException) { }
-        return sids;
+        byte[] bytes = new byte[sid.BinaryLength];
+        sid.GetBinaryForm(bytes, 0);
+        var name = new System.Text.StringBuilder(256);
+        var domain = new System.Text.StringBuilder(256);
+        uint nl = 256, dl = 256;
+        return LookupAccountSidW(null, bytes, name, ref nl, domain, ref dl, out int use) && use == 1;
     }
 
     /// <summary>Directory ACL: SYSTEM + Administrators full control, the installing user modify; nobody else.</summary>
@@ -575,38 +591,19 @@ public static class ElevatedRunner
         new FileInfo(file).SetAccessControl(security);
     }
 
-    private static string ReadWhenReady(string file)
+    private static Result<string, WdiFailure> ReadWhenReady(string file)
     {
         for (int i = 0; ; i++)
         {
-            try { return File.ReadAllText(file); }
-            catch (IOException) when (i < 20) { Thread.Sleep(50); }
+            Result<string, WdiFailure> read = Attempt.Get(() => File.ReadAllText(file));
+            if (read.IsOk || i >= 20) return read;
+            Thread.Sleep(50);        // the runner may still hold the file for a moment
         }
     }
 
-    private static bool RunSchtasks(string[] args, out string output, out int exitCode)
-    {
-        var psi = new ProcessStartInfo("schtasks.exe")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        foreach (string a in args) psi.ArgumentList.Add(a);
-        try
-        {
-            using Process p = Process.Start(psi)!;
-            output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            exitCode = p.ExitCode;
-            return true;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            output = ex.Message;
-            exitCode = -1;
-            return false;
-        }
-    }
+    private static Result<ProcessOutput, WdiFailure> RunSchtasks(params string[] args) => ProcessRunner.Run(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args);
+
+    /// <summary>As <see cref="RunSchtasks"/>, with a non-zero exit code as a failure.</summary>
+    private static Result<WdiFailure> Schtasks(params string[] args) => RunSchtasks(args).Bind(p =>
+        Result.FromCondition(p.ExitCode == 0, new WdiFailure(WdiError.Other, p.Output) { ExitCode = p.ExitCode }));
 }

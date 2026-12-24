@@ -21,6 +21,7 @@ The program must live in an administrator-only folder: `elevated setup` refuses 
 Use the release zip (`PlugForge-<version>-win-x64.zip` + `.sha256`, produced by `.github/workflows/release.yml`) or publish yourself:
 
 ```powershell
+git submodule update --init                # external/RailwayForge (building it needs the .NET 11 SDK next to .NET 10)
 $env:LACQUER_DIR = 'E:\Source\lacquer'     # private repo needed by PlugForge.Tui
 dotnet publish src\PlugForge.Cli -c Release -r win-x64 --self-contained -o publish
 ```
@@ -204,6 +205,8 @@ untimestamped: when one expires, re-run `plugforge install` (a fresh package get
 |---|---|---|
 | `policy-untrusted` | The guardrail policy comes from a location a standard user can change (or the file is invalid), so PlugForge runs read-only | Deploy the policy via the machine registry policy (ADMX) or an admin-only `%ProgramData%\PlugForge\policy.json`; re-run `plugforge harden --yes` |
 | `not-hardened` | `%ProgramData%\PlugForge` is not admin-only (audit log could be edited) | `plugforge harden --yes` (the Intune remediation script does this) |
+| `audit-unreadable` | The audit log could not be read, so nothing is known about it (after `harden` only administrators can read it) | Run `plugforge status` elevated or as SYSTEM |
+| `runner-unknown`, `runner-users-unknown`, `certificates-unknown`, `signer-unknown` | That check could not be made; the message says why. "Unknown" is never reported as compliant | Fix the cause in the message, usually by running elevated |
 | `audit-broken` | The audit hash chain does not verify (an entry was edited, removed or reordered) | Treat as a security event: compare with the forwarded Application-log copies (event source `PlugForge`), then archive the log and start a fresh one |
 | `version` | Installed version differs from `--expect-version` | Re-run `scripts\Install-PlugForge.ps1` with the current package |
 | `policy-hash` | Effective policy differs from `--expect-policy-sha256` | Re-deploy the policy; get the reference hash from `plugforge status --json` on a good machine |

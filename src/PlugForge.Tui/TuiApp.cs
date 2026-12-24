@@ -28,7 +28,7 @@ public static class TuiApp
         {
             await new InteractiveHost(terminal, options).RunAsync(session, cancellationToken);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { }      // Ctrl+C is a way to quit, not a failure
         return 0;
     }
 }

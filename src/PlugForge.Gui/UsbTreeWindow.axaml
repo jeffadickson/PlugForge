@@ -38,7 +38,7 @@
 
         <StackPanel IsVisible="{Binding !HasNodes}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
           <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" />
-          <TextBlock Text="No USB devices found" Classes="subtitle" HorizontalAlignment="Center" />
+          <TextBlock Text="{Binding EmptyTitle}" Classes="subtitle" HorizontalAlignment="Center" />
           <Button Content="Rescan" Command="{Binding RefreshCommand}" HorizontalAlignment="Center" />
         </StackPanel>
       </Grid>

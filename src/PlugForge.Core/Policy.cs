@@ -86,7 +86,7 @@ public sealed record GuardrailPolicy
 
     /// <summary>The effective setting: unset means required whenever the server could do real damage (it runs elevated, or the no-UAC runner is installed).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool McpApprovalRequired => McpRequireApproval ?? (SystemInfo.IsElevated() || ElevatedRunner.IsInstalled);
+    public bool McpApprovalRequired => McpRequireApproval ?? (SystemInfo.IsElevated() || ElevatedRunner.QueryInstalled().Recover(true));   // cannot tell = ask the human
 
     /// <summary>Maximum number of system-changing commands in one JSON batch (limits blast radius of an agent).</summary>
     public int MaxMutationsPerBatch { get; init; } = 1;
@@ -120,7 +120,17 @@ public sealed record GuardrailPolicy
     /// <summary>The active policy: <c>PLUGFORGE_POLICY</c> file, else <c>%ProgramData%\PlugForge\policy.json</c>, else defaults.</summary>
     public static GuardrailPolicy Current
     {
-        get { lock (Gate) return _current ??= LoadEffective(); }
+        get
+        {
+            lock (Gate)
+            {
+                if (_current is not null) return _current;
+                GuardrailPolicy loaded = LoadEffective();
+                // A policy file that could not be loaded is not remembered: a long-running front end picks up the repaired file.
+                if (loaded.LoadFailure is null || _machineActive) _current = loaded;
+                return loaded;
+            }
+        }
         set
         {
             lock (Gate)
@@ -149,8 +159,34 @@ public sealed record GuardrailPolicy
     /// <summary>Where the active policy came from (for <c>plugforge policy</c>).</summary>
     public static string SourceDescription { get; private set; } = "(built-in defaults)";
 
-    /// <summary>A policy that refuses every change; used when the policy file cannot be trusted.</summary>
-    private static GuardrailPolicy Locked => Default with { ReadOnly = true };
+    /// <summary>
+    /// Why the configured policy could not be used, or null when it was. The policy in force is then a locked one: the failure is a value that
+    /// every refusal quotes, and nothing is allowed on the strength of defaults the operator did not choose.
+    /// </summary>
+    [JsonIgnore]
+    public WdiFailure? LoadFailure { get; private init; }
+
+    /// <summary>What to tell someone whose change is refused because the policy is read-only.</summary>
+    [JsonIgnore]
+    public string ReadOnlyReason => LoadFailure?.Message ?? "policy is read-only";
+
+    /// <summary>The refusal text for a rule that is switched off: the rule itself, unless it is only off because the policy could not be loaded.</summary>
+    public string Because(string rule) => LoadFailure?.Message ?? rule;
+
+    /// <summary>A policy that refuses every change; used when the configured policy cannot be read, parsed or trusted.</summary>
+    internal static GuardrailPolicy Locked(WdiFailure why) => Default with
+    {
+        ReadOnly = true,
+        LoadFailure = why,
+        AllowNetwork = false,
+        AllowDriverPacks = false,
+        AllowSelfSigning = false,
+        AllowDeviceControl = false,
+        AllowDriverPackageRemoval = false,
+        McpRequireApproval = true,
+    };
+
+    private static WdiFailure Refuse(string why) => new(WdiError.PolicyDenied, why);
 
     /// <summary>Machine policy location (Group Policy / Intune / reg.exe): <c>HKLM\SOFTWARE\Policies\PlugForge</c>, value <c>PolicyJson</c> (REG_SZ).</summary>
     public const string MachinePolicyKey = @"SOFTWARE\Policies\PlugForge";
@@ -185,7 +221,7 @@ public sealed record GuardrailPolicy
             if (!RegistryKeyIsAdminOnly(key))
             {
                 SourceDescription = $@"HKLM\{MachinePolicyKey} (UNTRUSTED: writable by non-administrators - all changes refused)";
-                return Locked;
+                return Locked(Refuse($@"the machine policy HKLM\{MachinePolicyKey} is writable by non-administrators, so it cannot be trusted"));
             }
             try
             {
@@ -220,17 +256,17 @@ public sealed record GuardrailPolicy
                 SourceDescription = $@"HKLM\{MachinePolicyKey} (machine policy)";
                 return p;
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
                 SourceDescription = $@"HKLM\{MachinePolicyKey} (INVALID JSON - all changes refused)";
-                return Locked;
+                return Locked(Refuse($@"the machine policy HKLM\{MachinePolicyKey} is invalid ({ex.Message}); refusing to run with an unknown policy"));
             }
         }
         catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
         {
             // The key exists but cannot be read: refuse everything rather than silently dropping the organisation policy.
             SourceDescription = $@"HKLM\{MachinePolicyKey} (UNREADABLE - all changes refused)";
-            return Locked;
+            return Locked(Refuse($@"the machine policy HKLM\{MachinePolicyKey} cannot be read ({ex.Message}); refusing to run with an unknown policy"));
         }
     }
 
@@ -263,8 +299,7 @@ public sealed record GuardrailPolicy
         string? env = TrustedOnly ? null : Environment.GetEnvironmentVariable("PLUGFORGE_POLICY");
         if (!string.IsNullOrWhiteSpace(env))
         {
-            SourceDescription = env;
-            return Load(env);
+            return LoadOrLock(env);
         }
 
         string file = DefaultPath;
@@ -279,39 +314,43 @@ public sealed record GuardrailPolicy
         if (mustBeTrusted && !Security.IsTrustedFile(file))
         {
             SourceDescription = $"{file} (UNTRUSTED: writable by non-administrators - all changes refused; run `plugforge harden`)";
-            return Locked;
+            return Locked(Refuse($"policy file '{file}' is writable by non-administrators, so it cannot be trusted (run `plugforge harden`)"));
         }
-        SourceDescription = file;
-        return Load(null);
+        return LoadOrLock(file);
     }
 
-    /// <summary>Loads a policy file. A file that exists but is invalid is a hard error (fail closed), never a silent default.</summary>
-    public static GuardrailPolicy Load(string? path)
+    private static GuardrailPolicy LoadOrLock(string file)
+    {
+        if (Load(file).TryGetValue(out GuardrailPolicy? policy, out WdiFailure? why)) return policy;
+        SourceDescription = $"{file} (INVALID - all changes refused)";
+        return Locked(why);
+    }
+
+    /// <summary>Loads a policy file. A file that exists but is unreadable or invalid is a failure, never a silent default.</summary>
+    public static Result<GuardrailPolicy, WdiFailure> Load(string? path)
     {
         string file = string.IsNullOrWhiteSpace(path) ? DefaultPath : path;
         if (!File.Exists(file))
         {
             if (!string.IsNullOrWhiteSpace(path))
-                throw new WdiException(WdiError.PolicyDenied, $"Policy file '{file}' does not exist");
+                return new WdiFailure(WdiError.PolicyDenied, $"Policy file '{file}' does not exist");
             return Default;
         }
-        try
+        if (!Attempt.Get(() => JsonSerializer.Deserialize<GuardrailPolicy>(File.ReadAllText(file), Options) ?? Default)
+                .TryGetValue(out GuardrailPolicy? loaded, out WdiFailure? unusable))
         {
-            GuardrailPolicy loaded = JsonSerializer.Deserialize<GuardrailPolicy>(File.ReadAllText(file), Options) ?? Default;
-            lock (Gate) { _lastLoaded = loaded; if (!string.IsNullOrWhiteSpace(path)) SourceDescription = file; }
-            return loaded;
+            string problem = unusable.Cause is JsonException ? "is invalid" : "cannot be read";
+            return Refuse($"Policy file '{file}' {problem} ({unusable.Message}); refusing to run with an unknown policy") with { Cause = unusable.Cause };
         }
-        catch (JsonException ex)
-        {
-            throw new WdiException(WdiError.PolicyDenied, $"Policy file '{file}' is invalid ({ex.Message}); refusing to run with an unknown policy", ex);
-        }
+        lock (Gate) { _lastLoaded = loaded; if (!string.IsNullOrWhiteSpace(path)) SourceDescription = file; }
+        return loaded;
     }
 
     // ---- evaluation ---------------------------------------------------------------------------------------------------
     /// <summary>Checks a driver install / replace / reinstall against the policy.</summary>
     public Decision EvaluateInstall(UsbDevice device, DriverType driver, bool connected, bool selfSign, bool usesDriverPack)
     {
-        if (ReadOnly) return Decision.Deny("policy is read-only");
+        if (ReadOnly) return Decision.Deny(ReadOnlyReason);
 
         string vidPid = string.Create(CultureInfo.InvariantCulture, $"{device.Vid:X4}:{device.Pid:X4}");
         string vendorWild = string.Create(CultureInfo.InvariantCulture, $"{device.Vid:X4}:*");
@@ -348,7 +387,7 @@ public sealed record GuardrailPolicy
     /// <summary>Enable / disable / restart / remove of a device node.</summary>
     public Decision EvaluateDeviceControl(UsbDevice device, string action)
     {
-        if (ReadOnly) return Decision.Deny("policy is read-only");
+        if (ReadOnly) return Decision.Deny(ReadOnlyReason);
         if (!AllowDeviceControl) return Decision.Deny("device control is not allowed by policy");
         if (action == "remove" && !AllowDeviceRemoval) return Decision.Deny("removing devices is not allowed by policy (set allowDeviceRemoval)");
 
@@ -367,7 +406,7 @@ public sealed record GuardrailPolicy
     /// <summary>Deleting a published driver package.</summary>
     public Decision EvaluatePackageRemoval(DriverPackage package)
     {
-        if (ReadOnly) return Decision.Deny("policy is read-only");
+        if (ReadOnly) return Decision.Deny(ReadOnlyReason);
         if (!AllowDriverPackageRemoval) return Decision.Deny("driver package removal is not allowed by policy");
         if (!AllowRemoveAnyDriverPackage && !DriverStore.IsOwnPackage(package))
             return Decision.Deny($"{package.PublishedName} is from provider '{package.Provider ?? "unknown"}', not a PlugForge/libwdi/libusb package " +
@@ -376,14 +415,14 @@ public sealed record GuardrailPolicy
     }
 
     public Decision EvaluateTrustCertificate() =>
-        ReadOnly ? Decision.Deny("policy is read-only")
+        ReadOnly ? Decision.Deny(ReadOnlyReason)
         : !AllowTrustCertificate ? Decision.Deny("importing trusted-publisher certificates is not allowed by policy (set allowTrustCertificate)")
         : Decision.Allow;
 
     /// <summary>Checks a bare VID:PID (e.g. taken from a saved INF) against the blocked / allowed device lists.</summary>
     public Decision EvaluateUsbId(int vid, int pid)
     {
-        if (ReadOnly) return Decision.Deny("policy is read-only");
+        if (ReadOnly) return Decision.Deny(ReadOnlyReason);
         string vidPid = string.Create(CultureInfo.InvariantCulture, $"{vid:X4}:{pid:X4}");
         string vendorWild = string.Create(CultureInfo.InvariantCulture, $"{vid:X4}:*");
         if (BlockedDevices.Any(b => Matches(b, vidPid, vendorWild))) return Decision.Deny($"device {vidPid} is on the policy's blocked list");

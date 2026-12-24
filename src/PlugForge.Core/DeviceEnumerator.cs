@@ -23,20 +23,24 @@ public static class DeviceEnumerator
 
     private const string UsbccgpService = "usbccgp";
     private const int ErrorInsufficientBuffer = 122;
+    private const int ErrorNoMoreItems = 259;
 
-    /// <summary>Lists connected USB devices. Returns an empty list when no device matches.</summary>
-    public static IReadOnlyList<UsbDevice> List(ListOptions? options = null, ILogger? logger = null)
+    /// <summary>
+    /// Lists connected USB devices. No matching device is an empty list; Windows refusing to enumerate is a failure, so "nothing connected" and
+    /// "could not look" can never be confused.
+    /// </summary>
+    public static Result<IReadOnlyList<UsbDevice>, WdiFailure> List(ListOptions? options = null, ILogger? logger = null)
     {
         options ??= new ListOptions();
         logger ??= NullLogger.Instance;
         var result = new List<UsbDevice>();
 
         if (!OperatingSystem.IsWindowsVersionAtLeast(6, 1))
-            throw new WdiException(WdiError.NotSupported, "This version of Windows is no longer supported");
+            return new WdiFailure(WdiError.NotSupported, "This version of Windows is no longer supported");
 
         IntPtr devInfo = SetupDiGetClassDevsW(IntPtr.Zero, "USB", IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
         if (devInfo == InvalidHandleValue)
-            throw new WdiException(WdiError.NoDevice, "SetupDiGetClassDevs failed: " + ErrorString(Marshal.GetLastWin32Error()));
+            return new WdiFailure(WdiError.Resource, "Windows could not enumerate USB devices (SetupDiGetClassDevs): " + ErrorString(Marshal.GetLastWin32Error()));
 
         int unknownCount = 1;
         try
@@ -45,7 +49,11 @@ public static class DeviceEnumerator
             {
                 SP_DEVINFO_DATA data = SP_DEVINFO_DATA.Create();
                 if (!SetupDiEnumDeviceInfo(devInfo, i, ref data))
-                    break;
+                {
+                    int end = Marshal.GetLastWin32Error();
+                    if (end == ErrorNoMoreItems) break;
+                    return new WdiFailure(WdiError.Resource, $"Windows stopped enumerating USB devices after {i} (SetupDiEnumDeviceInfo): " + ErrorString(end));
+                }
 
                 // SPDRP_DRIVER is a better driverless detector than SPDRP_INSTALL_STATE.
                 ulong driverVersion = 0;

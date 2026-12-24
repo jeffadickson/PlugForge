@@ -58,17 +58,28 @@ public static class IniFiles
     private static int? Int(Dictionary<string, string> s, string key) =>
         s.TryGetValue(key, out string? v) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i) ? i : null;
 
-    private static ushort? Hex(Dictionary<string, string> s, string key)
-    {
-        if (!s.TryGetValue(key, out string? v)) return null;
-        string t = v.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? v[2..] : v;
-        return ushort.TryParse(t, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort r) ? r : null;
-    }
-
-    public static Preset ParsePreset(string text)
+    /// <summary>A missing VID / PID / MI is null; one that is present but not a valid id is a failure (a preset must never select another interface).</summary>
+    public static Result<Preset, WdiFailure> ParsePreset(string text)
     {
         var s = Parse(text).GetValueOrDefault("device") ?? new(StringComparer.OrdinalIgnoreCase);
-        return new Preset(s.GetValueOrDefault("Description"), Hex(s, "VID"), Hex(s, "PID"), Hex(s, "MI") is { } mi ? (byte)mi : null, s.GetValueOrDefault("GUID"));
+        ushort? vid = null, pid = null;
+        byte? mi = null;
+        if (s.GetValueOrDefault("VID") is { Length: > 0 } v)
+        {
+            if (!UsbIds.ParseId(v, "VID").TryGetValue(out ushort id, out WdiFailure? bad)) return bad.While("preset");
+            vid = id;
+        }
+        if (s.GetValueOrDefault("PID") is { Length: > 0 } p)
+        {
+            if (!UsbIds.ParseId(p, "PID").TryGetValue(out ushort id, out WdiFailure? bad)) return bad.While("preset");
+            pid = id;
+        }
+        if (s.GetValueOrDefault("MI") is { Length: > 0 } m)
+        {
+            if (!UsbIds.ParseInterface(m).TryGetValue(out byte id, out WdiFailure? bad)) return bad.While("preset");
+            mi = id;
+        }
+        return new Preset(s.GetValueOrDefault("Description"), vid, pid, mi, s.GetValueOrDefault("GUID"));
     }
 
     public static ZadigIni ParseIni(string text)
@@ -93,19 +104,21 @@ public static class IniFiles
         };
     }
 
-    public static Preset LoadPreset(string path) => ParsePreset(File.ReadAllText(path));
+    public static Result<Preset, WdiFailure> LoadPreset(string path) =>
+        Attempt.Get($"Could not read preset '{path}'", () => File.ReadAllText(path)).Bind(ParsePreset);
 
     /// <summary>Loads the ini at <paramref name="path"/>, else <c>zadig.ini</c> in the current directory or beside the executable, else defaults.</summary>
-    public static ZadigIni LoadIni(string? path = null)
+    public static Result<ZadigIni, WdiFailure> LoadIni(string? path = null)
     {
         // An elevated process never reads zadig.ini from the (possibly user-writable) current directory.
         string?[] candidates = { path, Environment.GetEnvironmentVariable("PLUGFORGE_INI"), SystemInfo.IsElevated() ? null : "zadig.ini",
                                  Path.Combine(AppContext.BaseDirectory, "zadig.ini") };
         foreach (string? candidate in candidates)
         {
-            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate)) return ParseIni(File.ReadAllText(candidate));
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+                return Attempt.Get($"Could not read '{candidate}'", () => ParseIni(File.ReadAllText(candidate)));
         }
-        if (!string.IsNullOrWhiteSpace(path)) throw new WdiException(WdiError.NotFound, $"Config file '{path}' not found");
+        if (!string.IsNullOrWhiteSpace(path)) return new WdiFailure(WdiError.NotFound, $"Config file '{path}' not found");
         return new ZadigIni();
     }
 }
@@ -116,7 +129,7 @@ public static partial class UpdateCheck
     /// <summary>Zadig version this port was derived from (examples/zadig.h: "Zadig 2.9.792").</summary>
     public const string PortedFrom = "2.9";
 
-    public sealed record Result(string PortedFromVersion, string? LatestZadig, string? LatestLibwdi, string? Url, string? PublishedAt, bool UpdateAvailable, string? Notes);
+    public sealed record UpdateInfo(string PortedFromVersion, string? LatestZadig, string? LatestLibwdi, string? Url, string? PublishedAt, bool UpdateAvailable, string? Notes);
 
     [GeneratedRegex(@"zadig-(\d+(?:\.\d+)*)\.exe", RegexOptions.IgnoreCase)]
     private static partial Regex AssetRegex();
@@ -126,7 +139,9 @@ public static partial class UpdateCheck
         Version.TryParse(latest.Contains('.') ? latest : latest + ".0", out Version? a)
         && Version.TryParse(current.Contains('.') ? current : current + ".0", out Version? b) && a > b;
 
-    public static Result Parse(string releaseJson)
+    public static Result<UpdateInfo, WdiFailure> Parse(string releaseJson) => Attempt.Get(() => ParseRelease(releaseJson));
+
+    private static UpdateInfo ParseRelease(string releaseJson)
     {
         using JsonDocument doc = JsonDocument.Parse(releaseJson);
         JsonElement r = doc.RootElement;
@@ -139,22 +154,23 @@ public static partial class UpdateCheck
             foreach (JsonElement a in assets.EnumerateArray())
                 if (a.TryGetProperty("name", out JsonElement n) && AssetRegex().Match(n.GetString() ?? "") is { Success: true } m)
                     zadig = m.Groups[1].Value;
-        return new Result(PortedFrom, zadig, tag, url, published, zadig is not null && IsNewer(zadig, PortedFrom), body?.Length > 600 ? body[..600] + "..." : body);
+        return new UpdateInfo(PortedFrom, zadig, tag, url, published, zadig is not null && IsNewer(zadig, PortedFrom), body?.Length > 600 ? body[..600] + "..." : body);
     }
 
     /// <summary>One anonymous GET to the public GitHub API (no user data sent beyond a generic User-Agent).</summary>
-    public static async Task<Result> CheckAsync(CancellationToken ct = default)
+    public static async Task<Result<UpdateInfo, WdiFailure>> CheckAsync(CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("PlugForge-update-check");
         try
         {
             string json = await http.GetStringAsync("https://api.github.com/repos/pbatard/libwdi/releases/latest", ct).ConfigureAwait(false);
-            return Parse(json);
+            return Parse(json).MapError(f => f.While("Update check failed") with { Error = WdiError.Io });
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        // A timeout arrives as TaskCanceledException, which RailwayForge's Try deliberately lets through as a cancellation.
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            throw new WdiException(WdiError.Io, "Update check failed: " + ex.Message, ex);
+            return WdiFailure.From(ex).While("Update check failed") with { Error = WdiError.Io };
         }
     }
 }

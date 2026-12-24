@@ -89,13 +89,13 @@ public class InfGeneratorTests
         {
             var entities = InfGenerator.BuildEntities("a.inf", "a.cat", "Dev", "VID_1234&PID_5678", "{11111111-2222-3333-4444-555555555555}",
                 "Vendor", new DateTime(2026, 1, 2), new Version(1, 2, 3, 4), true, true);
-            string inf = InfGenerator.Expand(InfGenerator.LoadTemplate(InfGenerator.InfTemplates[type]), entities);
+            string inf = InfGenerator.Expand(Ok(InfGenerator.LoadTemplate(InfGenerator.InfTemplates[type])), entities);
             Assert.DoesNotContain("#DEVICE_", inf);
             Assert.DoesNotContain("#CAT_FILENAME#", inf);
             Assert.DoesNotContain("#DRIVER_", inf);
             Assert.DoesNotContain("#KMDF_VERSION#", inf);
             Assert.Contains("VID_1234&PID_5678", inf);
-            InfGenerator.ParseCatList(InfGenerator.Expand(InfGenerator.LoadTemplate(InfGenerator.CatTemplates[type]), entities));
+            InfGenerator.ParseCatList(InfGenerator.Expand(Ok(InfGenerator.LoadTemplate(InfGenerator.CatTemplates[type])), entities));
         }
     }
 }
@@ -129,8 +129,8 @@ public class PackagerTests : IDisposable
     [Fact]
     public void WinUsb_inf_is_utf16_with_bom_and_escapes_quotes()
     {
-        PrepareResult r = DriverPackager.Prepare(Device("Say \"hi\" Ctrl"), _dir, "t.inf",
-            new PrepareOptions { DriverType = DriverType.WinUsb, DisableCat = true, DeviceGuid = "{11111111-2222-3333-4444-555555555555}" });
+        PrepareResult r = Ok(DriverPackager.Prepare(Device("Say \"hi\" Ctrl"), _dir, "t.inf",
+            new PrepareOptions { DriverType = DriverType.WinUsb, DisableCat = true, DeviceGuid = "{11111111-2222-3333-4444-555555555555}" }));
         byte[] bytes = File.ReadAllBytes(r.InfPath);
         Assert.Equal(0xFF, bytes[0]);
         Assert.Equal(0xFE, bytes[1]);
@@ -147,8 +147,8 @@ public class PackagerTests : IDisposable
     [Fact]
     public void Wcid_uses_compatible_id_and_no_interface_guid()
     {
-        PrepareResult r = DriverPackager.Prepare(Device(), _dir, "w.inf",
-            new PrepareOptions { DriverType = DriverType.WinUsb, UseWcidDriver = true, DisableCat = true });
+        PrepareResult r = Ok(DriverPackager.Prepare(Device(), _dir, "w.inf",
+            new PrepareOptions { DriverType = DriverType.WinUsb, UseWcidDriver = true, DisableCat = true }));
         string text = Encoding.Unicode.GetString(File.ReadAllBytes(r.InfPath));
         Assert.Contains("MS_COMP_WINUSB", text);
         Assert.Contains("AddReg = NoDeviceInterfaceGUID", text);
@@ -157,23 +157,23 @@ public class PackagerTests : IDisposable
     [Fact]
     public void Composite_device_includes_mi()
     {
-        PrepareResult r = DriverPackager.Prepare(Device() with { IsComposite = true, Mi = 2 }, _dir, "c.inf",
-            new PrepareOptions { DriverType = DriverType.Cdc, DisableCat = true });
+        PrepareResult r = Ok(DriverPackager.Prepare(Device() with { IsComposite = true, Mi = 2 }, _dir, "c.inf",
+            new PrepareOptions { DriverType = DriverType.Cdc, DisableCat = true }));
         Assert.Equal("VID_045E&PID_0289&MI_02", r.HardwareId);
     }
 
     [Fact]
     public void Android_device_gets_google_guid()
     {
-        PrepareResult r = DriverPackager.Prepare(Device() with { Vid = 0x0451, Pid = 0xD022 }, _dir, "a.inf",
-            new PrepareOptions { DriverType = DriverType.WinUsb, DisableCat = true });
+        PrepareResult r = Ok(DriverPackager.Prepare(Device() with { Vid = 0x0451, Pid = 0xD022 }, _dir, "a.inf",
+            new PrepareOptions { DriverType = DriverType.WinUsb, DisableCat = true }));
         Assert.Equal(AndroidDevices.InterfaceGuid, r.InterfaceGuid);
     }
 
     [Fact]
     public void LibUsbK_without_pack_fails_clearly()
     {
-        var ex = Assert.Throws<WdiException>(() => DriverPackager.Prepare(Device(), _dir, "k.inf",
+        var ex = Fails(DriverPackager.Prepare(Device(), _dir, "k.inf",
             new PrepareOptions { DriverType = DriverType.LibUsbK, DisableCat = true }));
         Assert.Equal(WdiError.NotFound, ex.Error);
     }
@@ -189,8 +189,8 @@ public class PackagerTests : IDisposable
             foreach (string f in DriverPackager.RequiredPackFiles(DriverType.LibUsb0, arch).Append("libusbK.dll"))
                 File.WriteAllText(Path.Combine(pack, arch, f), "x");
         }
-        PrepareResult r = DriverPackager.Prepare(Device(), Path.Combine(_dir, "out"), "l.inf",
-            new PrepareOptions { DriverType = DriverType.LibUsb0, DisableCat = true, DriverPackDirectory = pack });
+        PrepareResult r = Ok(DriverPackager.Prepare(Device(), Path.Combine(_dir, "out"), "l.inf",
+            new PrepareOptions { DriverType = DriverType.LibUsb0, DisableCat = true, DriverPackDirectory = pack }));
         Assert.Contains(Path.Combine(native, "libusb0.sys"), r.Files);
         string text = Encoding.Unicode.GetString(File.ReadAllBytes(r.InfPath));
         Assert.Contains("libusbk.dll", text);
@@ -199,7 +199,7 @@ public class PackagerTests : IDisposable
     [Fact]
     public void Bad_inf_name_is_rejected()
     {
-        var ex = Assert.Throws<WdiException>(() => DriverPackager.Prepare(Device(), _dir, "nope.txt"));
+        var ex = Fails(DriverPackager.Prepare(Device(), _dir, "nope.txt"));
         Assert.Equal(WdiError.InvalidParam, ex.Error);
     }
 }
@@ -220,9 +220,10 @@ public class PkiTests : IDisposable
         File.Copy(Path.Combine(Environment.SystemDirectory, "winusb.dll"), Path.Combine(_dir, "mydrv.dll"));
         string cat = Path.Combine(_dir, "t.cat");
 
-        int added = CatalogBuilder.Create(cat, @"USB\VID_1234&PID_5678", _dir, ["t.inf", "mydrv.dll", "missing.sys"]);
+        CatalogContents made = Ok(CatalogBuilder.Create(cat, @"USB\VID_1234&PID_5678", _dir, ["t.inf", "mydrv.dll", "missing.sys"]));
 
-        Assert.Equal(2, added);
+        Assert.Equal(2, made.Hashed);
+        Assert.Empty(made.Skipped);            // a listed file the package does not have is normal (the list covers every architecture)
         byte[] bytes = File.ReadAllBytes(cat);
         Assert.True(bytes.Length > 100);
         Assert.Equal(0x30, bytes[0]);    // DER SEQUENCE
@@ -232,7 +233,7 @@ public class PkiTests : IDisposable
     [Fact]
     public void Hash_is_sha1_authenticode_for_pe_files()
     {
-        byte[] h = CatalogBuilder.CalcHash(Path.Combine(Environment.SystemDirectory, "winusb.dll"));
+        byte[] h = Ok(CatalogBuilder.CalcHash(Path.Combine(Environment.SystemDirectory, "winusb.dll")));
         Assert.Equal(20, h.Length);
     }
 
@@ -241,10 +242,10 @@ public class PkiTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_dir, "s.inf"), "[Version]\r\nSignature=\"$Windows NT$\"\r\n");
         string cat = Path.Combine(_dir, "s.cat");
-        CatalogBuilder.Create(cat, @"USB\VID_1234&PID_5678", _dir, ["s.inf"]);
+        Ok(CatalogBuilder.Create(cat, @"USB\VID_1234&PID_5678", _dir, ["s.inf"]));
         byte[] before = File.ReadAllBytes(cat);
 
-        SelfSigner.SelfSignFile(cat, @"CN=USB\VID_1234&PID_5678 (PlugForge autogenerated)", installInStores: false);
+        Ok(SelfSigner.SelfSignFile(cat, @"CN=USB\VID_1234&PID_5678 (PlugForge autogenerated)", installInStores: false));
 
         byte[] after = File.ReadAllBytes(cat);
         Assert.True(after.Length > before.Length, "signing should add a PKCS#7 signature");
@@ -256,7 +257,7 @@ public class PkiTests : IDisposable
     [Fact]
     public void Certificate_has_code_signing_eku_and_extensions()
     {
-        using X509Certificate2 cert = SelfSigner.CreateSelfSignedCertificate(@"CN=USB\VID_0001&PID_0002 (PlugForge autogenerated)");
+        using X509Certificate2 cert = Ok(SelfSigner.CreateSelfSignedCertificate(@"CN=USB\VID_0001&PID_0002 (PlugForge autogenerated)"));
         try
         {
             Assert.True(cert.HasPrivateKey);
@@ -269,7 +270,7 @@ public class PkiTests : IDisposable
         }
         finally
         {
-            Assert.True(SelfSigner.DeletePrivateKey(cert));
+            Ok(SelfSigner.DeletePrivateKey(cert));
         }
     }
 }
@@ -278,14 +279,14 @@ public class McpToolTests
 {
     [Fact]
     public void Driver_names_parse() =>
-        Assert.Equal(DriverType.LibUsbK, PlugForgeTools.ParseDriver(" LibUSBK "));
+        Assert.Equal(DriverType.LibUsbK, Ok(PlugForgeOperations.ParseDriver(" LibUSBK ")));
 
     [Fact]
     public void Ids_parse_hex_with_or_without_prefix()
     {
-        Assert.Equal(0x045E, PlugForgeTools.ParseId("0x045e", "vid"));
-        Assert.Equal(0x045E, PlugForgeTools.ParseId("045E", "vid"));
-        Assert.Throws<ModelContextProtocol.McpException>(() => PlugForgeTools.ParseId("xyz", "vid"));
+        Assert.Equal(0x045E, Ok(UsbIds.ParseId("0x045e", "vid")));
+        Assert.Equal(0x045E, Ok(UsbIds.ParseId("045E", "vid")));
+        Fails(UsbIds.ParseId("xyz", "vid"));
     }
 
     [Fact]
@@ -351,10 +352,10 @@ public class GuardrailTests
         File.WriteAllText(file, "{ not json");
         try
         {
-            var ex = Assert.Throws<WdiException>(() => GuardrailPolicy.Load(file));
+            var ex = Fails(GuardrailPolicy.Load(file));
             Assert.Equal(WdiError.PolicyDenied, ex.Error);
             File.WriteAllText(file, """{ "readOnly": true, "blockedDevices": ["1234:*"], "maxMutationsPerBatch": 2 } // comment""");
-            var p = GuardrailPolicy.Load(file);
+            var p = Ok(GuardrailPolicy.Load(file));
             Assert.True(p.ReadOnly);
             Assert.Equal(2, p.MaxMutationsPerBatch);
         }

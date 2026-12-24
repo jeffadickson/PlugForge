@@ -25,12 +25,13 @@ public sealed class PlugForgeBackend(Microsoft.Extensions.Logging.ILogger logger
 {
     public bool Elevated => SystemInfo.IsElevated();
     public bool RunnerInstalled => ElevatedRunner.IsInstalled;
-    public OperationResult List(bool all) => PlugForgeOperations.List(all, hubs: all, logger);
-    public OperationResult Install(InstallMode mode, DriverRequest request) => PlugForgeOperations.Install(request, mode, logger);
-    public OperationResult Extract(DriverRequest request) => PlugForgeOperations.Prepare(request, logger);
-    public OperationResult Restore(DriverRequest request) => PlugForgeOperations.Restore(request, dryRun: false, logger);
-    public OperationResult Control(string action, DriverRequest request) => PlugForgeOperations.DeviceControl(action, request, dryRun: false, logger);
-    public OperationResult Tree() => PlugForgeOperations.Tree(logger);
+    // Attempt.Operation: these run on a background thread, where an exception would leave the screen on "busy" for ever.
+    public OperationResult List(bool all) => Attempt.Operation(() => PlugForgeOperations.List(all, hubs: all, logger));
+    public OperationResult Install(InstallMode mode, DriverRequest request) => Attempt.Operation(() => PlugForgeOperations.Install(request, mode, logger));
+    public OperationResult Extract(DriverRequest request) => Attempt.Operation(() => PlugForgeOperations.Prepare(request, logger));
+    public OperationResult Restore(DriverRequest request) => Attempt.Operation(() => PlugForgeOperations.Restore(request, dryRun: false, logger));
+    public OperationResult Control(string action, DriverRequest request) => Attempt.Operation(() => PlugForgeOperations.DeviceControl(action, request, dryRun: false, logger));
+    public OperationResult Tree() => Attempt.Operation(() => PlugForgeOperations.Tree(logger));
 
     public GuardrailPolicy.Decision Check(UsbDevice device, DriverType driver) =>
         GuardrailPolicy.Current.EvaluateInstall(device, driver, connected: true, selfSign: true, usesDriverPack: false);
@@ -105,7 +106,8 @@ public sealed class PlugForgeSession : IInteractiveSession
                 _devices = r.Data as IReadOnlyList<DeviceView> ?? [];
                 _selected = Math.Clamp(_selected, 0, Math.Max(0, _devices.Count - 1));
             }
-            Log($"{(_all ? "All" : "Driverless")} devices: {_devices.Count}", LogLevel.Debug);
+            if (r.Success) Log($"{(_all ? "All" : "Driverless")} devices: {_devices.Count}", LogLevel.Debug);
+            else Log(r.Message, LogLevel.Error);
             Set(Mode.Browse, r.Success ? (_devices.Count == 0 ? "No matching devices (press A to list all)." : $"{_devices.Count} device(s).") : r.Message, r.Success);
         });
     }

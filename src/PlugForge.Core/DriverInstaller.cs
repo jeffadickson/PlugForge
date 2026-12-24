@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -53,16 +51,20 @@ public static class DriverInstaller
 
     /// <summary>
     /// Installs the driver package in <paramref name="packageDirectory"/> for <paramref name="device"/>.
-    /// Requires an elevated process. Never throws for installation failures: inspect <see cref="InstallResult.Error"/>.
+    /// Requires an elevated process. Every outcome, good or bad, is the returned <see cref="InstallResult"/>, which also carries the setup log lines.
     /// </summary>
     public static InstallResult Install(UsbDevice device, string packageDirectory, string infName,
         InstallOptions? options = null, ILogger? logger = null)
     {
-        ArgumentNullException.ThrowIfNull(device);
-        options ??= new InstallOptions();
-        logger ??= NullLogger.Instance;
         var log = new List<string>();
+        return Attempt.Get(() => InstallCore(device, packageDirectory, infName, options ?? new InstallOptions(), log, logger ?? NullLogger.Instance))
+            .Match(r => r, f => FailedInstall(f, log));
+    }
 
+    private static InstallResult FailedInstall(WdiFailure f, IReadOnlyList<string> log) => new(f.Error, f.Message, false, log);
+
+    private static InstallResult InstallCore(UsbDevice device, string packageDirectory, string infName, InstallOptions options, List<string> log, ILogger logger)
+    {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10))
             return Fail(WdiError.NotSupported, "This version of Windows is no longer supported");
         if (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.RuntimeInformation.OSArchitecture)
@@ -78,14 +80,11 @@ public static class DriverInstaller
             return Fail(WdiError.NeedsAdmin, "This process needs to be run with administrative privileges.");
 
         // Detect if another installation is in process
-        try
-        {
-            if (CMP_WaitNoPendingInstallEvents((uint)Math.Max(0, options.PendingInstallTimeoutMs)) == WaitTimeout)
-                return Fail(WdiError.PendingInstallation, "Timeout expired while waiting for another pending installation - aborting");
-        }
-        catch (EntryPointNotFoundException) { logger.LogDebug("CMP_WaitNoPendingInstallEvents not available"); }
+        if (Attempt.Get("could not check for another pending installation", () => CMP_WaitNoPendingInstallEvents((uint)Math.Max(0, options.PendingInstallTimeoutMs)))
+                .OrFallback(0u, logger) == WaitTimeout)
+            return Fail(WdiError.PendingInstallation, "Timeout expired while waiting for another pending installation - aborting");
 
-        using var tail = new SetupLogTail(line => { lock (log) log.Add(line); logger.LogDebug("setupapi: {Line}", line); });
+        using var tail = new SetupLogTail(line => { lock (log) log.Add(line); logger.LogDebug("setupapi: {Line}", line); }, logger);
 
         if (options.InstallFilterDriver)
             return InstallFilter(device, options, log, logger);
@@ -98,7 +97,7 @@ public static class DriverInstaller
             if (ok)
             {
                 logger.LogInformation("driver update completed");
-                ReenumerateDevice(device.DeviceId, logger);
+                Reenumerate();
                 return Done(WdiError.Success, "Driver installed.", reboot);
             }
 
@@ -116,15 +115,23 @@ public static class DriverInstaller
         {
             string destName = new string(dest).TrimEnd('\0');
             logger.LogInformation("copied inf to {Dest}", destName);
-            ReenumerateDevice(device.DeviceId, logger);
+            Reenumerate();
             return Done(WdiError.Success, $"Driver staged as {destName}.", false);
         }
 
         uint copyErr = (uint)Marshal.GetLastWin32Error();
         (WdiError copyMapped, string copyMessage) = MapError(copyErr, infPath);
         if (copyMapped == WdiError.Success)
-            FlagRemovedDevices(device.HardwareId, logger);
+            Note(FlagRemovedDevices(device.HardwareId, logger).Match(_ => Result.Ok<WdiFailure>(), f => f));
         return Done(copyMapped, copyMessage, false);
+
+        // The driver is in place; a device that could not be nudged picks it up when it is plugged in again. Said in the returned log.
+        void Reenumerate() => Note(ReenumerateDevice(device.DeviceId, logger));
+
+        void Note(Result<WdiFailure> step)
+        {
+            lock (log) step.Tolerate(logger, log);
+        }
 
         InstallResult Fail(WdiError e, string m)
         {
@@ -202,32 +209,27 @@ public static class DriverInstaller
     }
 
     /// <summary>Re-enumerates a device node to force the final driver installation.</summary>
-    internal static bool ReenumerateDevice(string? deviceId, ILogger logger)
+    internal static Result<WdiFailure> ReenumerateDevice(string? deviceId, ILogger logger)
     {
         logger.LogInformation("re-enumerating driver node {DeviceId}...", deviceId ?? "<root>");
         uint status = CM_Locate_DevNodeW(out uint devInst, deviceId, 0);
         if (status != CR_SUCCESS)
-        {
-            logger.LogWarning("failed to locate device_id {DeviceId}: {Status:x}", deviceId ?? "<root>", status);
-            return false;
-        }
+            return new WdiFailure(WdiError.NotFound, $"could not re-enumerate '{deviceId ?? "<root>"}': the device was not found (CR code 0x{status:X})");
         status = CM_Reenumerate_DevNode(devInst, CM_REENUMERATE_RETRY_INSTALLATION);
         if (status != CR_SUCCESS)
-        {
-            logger.LogWarning("failed to re-enumerate device node: CR code {Status:X}", status);
-            return false;
-        }
+            return new WdiFailure(WdiError.Other, $"could not re-enumerate '{deviceId ?? "<root>"}' (CR code 0x{status:X})");
         logger.LogInformation("re-enumeration succeeded...");
-        return true;
+        return Result.Ok<WdiFailure>();
     }
 
     /// <summary>Flags phantom/removed devices for reinstallation (<c>check_removed</c>).</summary>
-    internal static int FlagRemovedDevices(string? hardwareId, ILogger logger)
+    internal static Result<int, WdiFailure> FlagRemovedDevices(string? hardwareId, ILogger logger)
     {
         if (string.IsNullOrEmpty(hardwareId)) return 0;
         IntPtr devInfo = SetupDiGetClassDevsW(IntPtr.Zero, "USB", IntPtr.Zero, DIGCF_ALLCLASSES);
-        if (devInfo == InvalidHandleValue) return 0;
-        int flagged = 0;
+        if (devInfo == InvalidHandleValue)
+            return new WdiFailure(WdiError.Resource, "unplugged devices were not flagged for reinstallation: " + ErrorString(Marshal.GetLastWin32Error()));
+        int flagged = 0, notFlagged = 0;
         try
         {
             for (uint i = 0; ; i++)
@@ -241,12 +243,14 @@ public static class DriverInstaller
                 if (!SetupDiGetDeviceRegistryPropertyW(devInfo, ref data, SPDRP_CONFIGFLAGS, out _, cfg, 4, out _))
                 {
                     logger.LogWarning("could not read SPDRP_CONFIGFLAGS for phantom device {HardwareId}", hw);
+                    notFlagged++;
                     continue;
                 }
                 uint flags = BitConverter.ToUInt32(cfg) | CONFIGFLAG_REINSTALL;
                 if (!SetupDiSetDeviceRegistryPropertyW(devInfo, ref data, SPDRP_CONFIGFLAGS, BitConverter.GetBytes(flags), 4))
                 {
                     logger.LogWarning("could not write SPDRP_CONFIGFLAGS for phantom device {HardwareId}", hw);
+                    notFlagged++;
                     continue;
                 }
                 flagged++;
@@ -254,7 +258,7 @@ public static class DriverInstaller
         }
         finally { SetupDiDestroyDeviceInfoList(devInfo); }
         if (flagged > 0) logger.LogInformation("flagged {Count} removed devices for reinstallation", flagged);
-        return flagged;
+        return Result.FromCondition(notFlagged == 0, flagged, new WdiFailure(WdiError.Access, $"{notFlagged} unplugged device(s) could not be flagged for reinstallation"));
     }
 
     /// <summary>libusb-win32 filter driver install/uninstall through the pack's <c>install-filter.exe</c>.</summary>
@@ -273,7 +277,7 @@ public static class DriverInstaller
         {
             if (SystemInfo.IsElevated())
             {
-                stage = Security.CreateAdminStagingDirectory();
+                if (!Security.CreateAdminStagingDirectory().TryGetValue(out stage, out WdiFailure? noStage)) return FailedInstall(noStage, log);
                 string copy = Path.Combine(stage, "install-filter.exe");
                 File.Copy(exe, copy);
                 exe = copy;
@@ -292,42 +296,22 @@ public static class DriverInstaller
         }
         finally
         {
-            if (stage is not null) { try { Directory.Delete(stage, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+            if (stage is not null) Attempt.RemoveTemporaryDirectory(stage, logger);
         }
     }
 
     private static InstallResult RunFilterProgram(UsbDevice device, string exe, string dir, List<string> log, ILogger logger)
     {
         string verb = string.Equals(device.UpperFilter, "libusb0", StringComparison.OrdinalIgnoreCase) ? "uninstall" : "install";
-        var psi = new ProcessStartInfo(exe)
+        if (!ProcessRunner.Run(exe, [verb, "-d=" + device.HardwareId], dir).TryGetValue(out ProcessOutput? p, out WdiFailure? notRun)) return FailedInstall(notRun, log);
+        foreach (string line in p.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            WorkingDirectory = dir,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add(verb);
-        psi.ArgumentList.Add("-d=" + device.HardwareId);
-
-        try
-        {
-            using Process p = Process.Start(psi) ?? throw new Win32Exception("install-filter.exe did not start");
-            string output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                log.Add(line);
-                logger.LogInformation("{Line}", line);
-            }
-            return p.ExitCode == 0
-                ? new InstallResult(WdiError.Success, $"Filter driver {verb} completed.", false, log)
-                : new InstallResult(WdiError.Other, $"install-filter.exe exited with code {p.ExitCode}", false, log);
+            log.Add(line);
+            logger.LogInformation("{Line}", line);
         }
-        catch (Win32Exception ex)
-        {
-            return new InstallResult(WdiError.Other, ex.Message, false, log);
-        }
+        return p.ExitCode == 0
+            ? new InstallResult(WdiError.Success, $"Filter driver {verb} completed.", false, log)
+            : new InstallResult(WdiError.Other, $"install-filter.exe exited with code {p.ExitCode}", false, log);
     }
 
     /// <summary>
@@ -338,30 +322,34 @@ public static class DriverInstaller
     {
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _task;
+        private readonly ILogger _logger;
 
-        public SetupLogTail(Action<string> onLine)
+        public SetupLogTail(Action<string> onLine, ILogger logger)
         {
+            _logger = logger;
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "inf", "setupapi.dev.log");
-            long start = 0;
-            try { start = new FileInfo(path).Length; } catch (IOException) { }
-            _task = Task.Run(() => Run(path, start, onLine, _cts.Token));
+            var file = new FileInfo(path);
+            long start = file.Exists ? file.Length : 0;
+            _task = Task.Run(() => Run(path, start, onLine, logger, _cts.Token));
         }
 
-        private static async Task Run(string path, long offset, Action<string> onLine, CancellationToken ct)
+        private static async Task Run(string path, long offset, Action<string> onLine, ILogger logger, CancellationToken ct)
         {
             var pending = new StringBuilder();
+            bool reported = false;
             while (!ct.IsCancellationRequested)
             {
-                try
+                Result<WdiFailure> read = Attempt.Do("setup log lines may be missing from the result", () =>
                 {
+                    if (!File.Exists(path)) return;        // Windows creates it with the first installation
                     using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     if (fs.Length > offset)
                     {
                         fs.Seek(offset, SeekOrigin.Begin);
                         var buf = new byte[fs.Length - offset];
-                        int read = fs.Read(buf, 0, buf.Length);
-                        offset += read;
-                        pending.Append(Encoding.Default.GetString(buf, 0, read));
+                        int count = fs.Read(buf, 0, buf.Length);
+                        offset += count;
+                        pending.Append(Encoding.Default.GetString(buf, 0, count));
                         string text = pending.ToString();
                         int cut = text.LastIndexOf('\n');
                         if (cut >= 0)
@@ -374,12 +362,11 @@ public static class DriverInstaller
                             pending.Clear().Append(text[(cut + 1)..]);
                         }
                     }
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                });
+                read.Tolerate(logger, reported ? LogLevel.Trace : LogLevel.Warning);     // retried five times a second: say it once
+                reported |= read.IsError;
 
-                try { await Task.Delay(200, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { }
+                await Task.Delay(200, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
 
@@ -388,7 +375,7 @@ public static class DriverInstaller
         public void Dispose()
         {
             _cts.Cancel();
-            try { _task.Wait(2000); } catch (AggregateException) { }
+            Attempt.Do("the setup log reader stopped early", () => _task.Wait(2000)).Tolerate(_logger);
             _cts.Dispose();
         }
     }

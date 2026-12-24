@@ -175,8 +175,8 @@
           <Border Classes="tile" Width="72" Height="72" CornerRadius="36" HorizontalAlignment="Center">
             <Path Classes="icon" Data="{StaticResource PfIconUsb}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" />
           </Border>
-          <TextBlock Text="No USB devices found" Classes="subtitle" HorizontalAlignment="Center" />
-          <TextBlock Text="Connect a device, or show all devices to include ones PlugForge cannot replace." Classes="caption"
+          <TextBlock Text="{Binding EmptyTitle}" Classes="subtitle" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
+          <TextBlock Text="{Binding EmptyHint}" Classes="caption"
                      TextWrapping="Wrap" TextAlignment="Center" />
           <Button Content="Show all devices" HorizontalAlignment="Center" Command="{Binding ShowAllDevicesCommand}" IsVisible="{Binding !ListAll}" />
           <Button Content="Rescan" Classes="subtle" HorizontalAlignment="Center" Command="{Binding RefreshCommand}" />

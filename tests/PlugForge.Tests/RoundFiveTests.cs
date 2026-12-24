@@ -7,7 +7,7 @@ public class RoundFiveTests
     [Fact]
     public void A_path_with_a_NUL_is_an_InvalidParam_not_a_crash()
     {
-        var ex = Assert.Throws<WdiException>(() => Security.Canonicalize("C:\a\0b", "output path"));
+        var ex = Fails(Security.Canonicalize("C:\a\0b", "output path"));
         Assert.Equal(WdiError.InvalidParam, ex.Error);
     }
 
@@ -27,7 +27,7 @@ public class RoundFiveTests
         try
         {
             GuardrailPolicy.Current = GuardrailPolicy.Default;
-            var ex = Assert.Throws<WdiException>(() => Security.ValidateOutputDirectory(Path.Combine(Path.GetTempPath(), "zn-x")));
+            var ex = Fails(Security.ValidateOutputDirectory(Path.Combine(Path.GetTempPath(), "zn-x")));
             Assert.Equal(WdiError.PolicyDenied, ex.Error);
         }
         finally { Security.RequesterProfileRoot.Value = null; GuardrailPolicy.Current = saved; }
@@ -85,8 +85,8 @@ public class BackupManifestTests : IDisposable
 
     private string Record()
     {
-        string hash = BackupManifest.Write(_dir);
-        Assert.True(AuditLog.Write(BackupManifest.AuditAction, "recorded", new { directory = _dir, manifestSha256 = hash }));
+        string hash = Ok(BackupManifest.Write(_dir));
+        Ok(AuditLog.Write(BackupManifest.AuditAction, "recorded", new { directory = _dir, manifestSha256 = hash }));
         return hash;
     }
 
@@ -94,7 +94,7 @@ public class BackupManifestTests : IDisposable
     public void An_untouched_recorded_backup_verifies()
     {
         Record();
-        Assert.Null(BackupManifest.Verify(_dir, _dir));
+        Ok(BackupManifest.Verify(_dir, _dir));
     }
 
     [Fact]
@@ -102,28 +102,28 @@ public class BackupManifestTests : IDisposable
     {
         Record();
         File.AppendAllText(Path.Combine(_dir, "oem7", "a.sys"), "x");
-        Assert.Contains("modified", BackupManifest.Verify(_dir, _dir));
+        Assert.Contains("modified", Fails(BackupManifest.Verify(_dir, _dir)).Message);
         File.WriteAllText(Path.Combine(_dir, "oem7", "a.sys"), "binary");
-        Assert.Null(BackupManifest.Verify(_dir, _dir));
+        Ok(BackupManifest.Verify(_dir, _dir));
         File.WriteAllText(Path.Combine(_dir, "oem7", "evil.inf"), "; planted");
-        Assert.Contains("added", BackupManifest.Verify(_dir, _dir));
+        Assert.Contains("added", Fails(BackupManifest.Verify(_dir, _dir)).Message);
         File.Delete(Path.Combine(_dir, "oem7", "evil.inf"));
         File.Delete(Path.Combine(_dir, "oem7", "a.inf"));
-        Assert.Contains("missing", BackupManifest.Verify(_dir, _dir));
+        Assert.Contains("missing", Fails(BackupManifest.Verify(_dir, _dir)).Message);
     }
 
     [Fact]
     public void A_forged_manifest_without_an_audit_entry_is_refused()
     {
-        BackupManifest.Write(_dir);                       // manifest exists, but its hash was never recorded
-        Assert.Contains("not recorded", BackupManifest.Verify(_dir, _dir));
+        Ok(BackupManifest.Write(_dir));                       // manifest exists, but its hash was never recorded
+        Assert.Contains("not recorded", Fails(BackupManifest.Verify(_dir, _dir)).Message);
     }
 
     [Fact]
     public void A_recorded_manifest_does_not_authenticate_a_different_folder()
     {
         Record();
-        Assert.Contains("not recorded", BackupManifest.Verify(_dir, _dir + "-copy"));
+        Assert.Contains("not recorded", Fails(BackupManifest.Verify(_dir, _dir + "-copy")).Message);
     }
 
     [Fact]

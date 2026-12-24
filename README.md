@@ -12,6 +12,7 @@ and an **Avalonia desktop app**.
 | `src/PlugForge.Mcp` | MCP server tools (`plugforge mcp`, stdio) |
 | `src/PlugForge.Tui` | `plugforge tui` – Lacquer terminal UI |
 | `src/PlugForge.Gui` | Avalonia GUI (Zadig-style window) |
+| `external/RailwayForge` | Git submodule: the `Result` types and the analyzer that makes ignoring one a build error |
 | `tests/PlugForge.Tests` | xUnit + CsCheck tests |
 | `docs/`, `scripts/` | Deployment guide, policy sample + JSON Schema, winget template, Intune/SCCM install, uninstall and detection scripts |
 
@@ -332,12 +333,24 @@ file at any console level. The installer also tails `setupapi.dev.log` during in
 
 ## Building
 
+Needs the .NET 10 and .NET 11 SDKs (RailwayForge is built with the latter; PlugForge itself targets .NET 10).
+
 ```powershell
+git submodule update --init                # external/RailwayForge
 $env:LACQUER_DIR = 'E:\Source\lacquer'     # git clone https://github.com/jeffadickson/lacquer (needed by PlugForge.Tui)
 $env:PLUGFORGE_ARTIFACTS = 'E:\Artifacts\PlugForge'   # optional: put bin/obj elsewhere
 dotnet build PlugForge.slnx
 dotnet test tests/PlugForge.Tests
 ```
+
+### Errors are values
+
+Every operation that can fail returns `Result<T, WdiFailure>` (or `Result<WdiFailure>` when there is no value), from
+[RailwayForge](https://github.com/jeffadickson/RailwayForge). Nothing throws for an expected failure, and an ignored result does not compile (RF0001).
+
+* Code that throws (files, registry, certificate stores, processes) is called through `Attempt.Get` / `Attempt.Do`; that is the only place exceptions become values.
+* The caller decides: return the failure, use `OrFallback(value, logger)`, or `Tolerate(logger, warnings)` when the main work is done and the user should be told.
+* A check that could not be made is never reported as passed: unreadable means refused, or listed as a problem.
 
 ## Licence
 

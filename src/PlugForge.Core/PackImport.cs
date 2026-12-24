@@ -19,25 +19,27 @@ public static partial class PlugForgeOperations
     private const long MaxPackBytes = 512L * 1024 * 1024;
     private static readonly string[] PackFileTypes = [".sys", ".dll", ".exe", ".inf", ".cat", ".txt", ".md"];
 
-    public static OperationResult ImportPack(string archive, string sha256, string outDir, ILogger? logger = null)
+    public static OperationResult ImportPack(string archive, string sha256, string outDir, ILogger? logger = null) =>
+        Attempt.Operation(() => ImportPackCore(archive, sha256, outDir, logger ?? NullLogger.Instance));
+
+    private static OperationResult ImportPackCore(string archive, string sha256, string outDir, ILogger logger)
     {
-        logger ??= NullLogger.Instance;
         string? staging = null;
         try
         {
             if (!GuardrailPolicy.Current.AllowDriverPacks)
-                return OperationResult.Fail(WdiError.PolicyDenied, "Denied by guardrail policy: driver packs are not allowed (set allowDriverPacks)");
+                return OperationResult.Fail(WdiError.PolicyDenied, "Denied by guardrail policy: " + GuardrailPolicy.Current.Because("driver packs are not allowed (set allowDriverPacks)"));
             if (archive.StartsWith('-') || outDir.StartsWith('-'))
                 return OperationResult.Fail(WdiError.InvalidParam, "The archive and output folder must be paths, not options");
-            if (!System.Text.RegularExpressions.Regex.IsMatch(sha256 ?? "", "^[0-9A-Fa-f]{64}$"))
+            if (sha256 is null || !System.Text.RegularExpressions.Regex.IsMatch(sha256, "^[0-9A-Fa-f]{64}$"))
                 return OperationResult.Fail(WdiError.InvalidParam, "--sha256 must be the archive's 64-hex-digit SHA-256 as published by the vendor (it is mandatory)");
-            Security.ValidateInputPath(archive, "driver pack archive");
+            if (Security.ValidateInputPath(archive, "driver pack archive").TryGetError(out WdiFailure? badArchive)) return badArchive;
             if (!File.Exists(archive)) return OperationResult.Fail(WdiError.NotFound, $"Archive not found: {archive}");
             if (!archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !archive.EndsWith(".7z", StringComparison.OrdinalIgnoreCase))
                 return OperationResult.Fail(WdiError.InvalidParam, "Only .zip and .7z archives can be imported; extract other formats yourself and run `pack-verify` on the folder");
 
             string outFull = Path.GetFullPath(outDir);
-            Security.ValidateOutputDirectory(outFull);
+            if (Security.ValidateOutputDirectory(outFull).TryGetError(out WdiFailure? badOutput)) return badOutput;
             if (Directory.Exists(outFull) && Directory.EnumerateFileSystemEntries(outFull).Any())
                 return OperationResult.Fail(WdiError.InvalidParam, $"The output folder must be empty or not exist yet: {outFull}");
 
@@ -49,7 +51,8 @@ public static partial class PlugForgeOperations
 
             // 2. Extract into a private temp folder, entry by entry, with every entry's destination re-checked.
             // Elevated: stage where only administrators can write, so nothing can be swapped between the hash check and the copy.
-            staging = SystemInfo.IsElevated() ? Security.CreateAdminStagingDirectory() : Path.Combine(Path.GetTempPath(), "PlugForge", "pack-" + Guid.NewGuid().ToString("N"));
+            if (!SystemInfo.IsElevated()) staging = Path.Combine(Path.GetTempPath(), "PlugForge", "pack-" + Guid.NewGuid().ToString("N"));
+            else if (!Security.CreateAdminStagingDirectory().TryGetValue(out staging, out WdiFailure? noStage)) return noStage;
             Directory.CreateDirectory(staging);
             string stagingFull = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
             int extracted = 0, skipped = 0;
@@ -99,7 +102,7 @@ public static partial class PlugForgeOperations
                 return OperationResult.Fail(WdiError.NotFound, $"No '{arch}' folder in the archive: it does not look like a libusb0/libusbK binary release for this machine");
 
             // 4. Copy the pack out with the link-safe copier, then verify the result exactly like pack-verify.
-            Security.SafeCopyDirectory(packRoot, outFull);
+            if (Security.SafeCopyDirectory(packRoot, outFull).TryGetError(out WdiFailure? notCopied)) return notCopied;
             OperationResult verdict = VerifyPack(outFull);
             string pinNote = GuardrailPolicy.Current.PinnedPackHashes.Length > 0
                 ? " The policy pins pack hashes: installs only accept binaries whose SHA-256 is pinned (compare with the hashes below)."
@@ -108,14 +111,9 @@ public static partial class PlugForgeOperations
                 ? OperationResult.Ok($"Imported {extracted} file(s) into {outFull} ({skipped} skipped as non-driver content); archive hash verified.{pinNote}", new { directory = outFull, extracted, skipped, archiveSha256 = actual.ToLowerInvariant(), verify = verdict.Data })
                 : OperationResult.Fail(verdict.Error, $"Imported into {outFull}, but the pack is not usable: {verdict.Message}", new { directory = outFull, archiveSha256 = actual.ToLowerInvariant(), verify = verdict.Data });
         }
-        catch (WdiException ex) { return OperationResult.Fail(ex.Error, ex.Message); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            return OperationResult.Fail(WdiError.Io, ex.Message);
-        }
         finally
         {
-            if (staging is not null) { try { Directory.Delete(staging, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+            if (staging is not null) Attempt.RemoveTemporaryDirectory(staging, logger);
         }
     }
 }

@@ -37,7 +37,7 @@ public class SafeCopyTests : IDisposable
         Make(@"src\amd64\libusb0.sys");
         Make(@"src\notes.txt");
         Make(@"src\run.ps1");
-        Security.SafeCopyDirectory(Path.Combine(_root, "src"), Path.Combine(_root, "out"));
+        Ok(Security.SafeCopyDirectory(Path.Combine(_root, "src"), Path.Combine(_root, "out")));
         Assert.True(File.Exists(Path.Combine(_root, "out", "usb_device.inf")));
         Assert.True(File.Exists(Path.Combine(_root, "out", "amd64", "libusb0.sys")));
         Assert.False(File.Exists(Path.Combine(_root, "out", "notes.txt")));
@@ -57,7 +57,7 @@ public class SafeCopyTests : IDisposable
         psi.Arguments = $"/c mklink /J \"{Path.Combine(_root, "out", "amd64")}\" \"{victim}\"";
         using (var p = Process.Start(psi)!) { p.WaitForExit(); Assert.Equal(0, p.ExitCode); }
 
-        var ex = Assert.Throws<WdiException>(() => Security.SafeCopyDirectory(Path.Combine(_root, "src"), Path.Combine(_root, "out")));
+        var ex = Fails(Security.SafeCopyDirectory(Path.Combine(_root, "src"), Path.Combine(_root, "out")));
         Assert.Equal(WdiError.PolicyDenied, ex.Error);
         Assert.Empty(Directory.GetFileSystemEntries(victim));          // nothing was written through the junction
     }
@@ -67,7 +67,7 @@ public class SafeCopyTests : IDisposable
     {
         Make(@"src\a.dll", "new");
         Make(@"out\a.dll", "old");
-        Security.SafeCopyDirectory(Path.Combine(_root, "src"), Path.Combine(_root, "out"));
+        Ok(Security.SafeCopyDirectory(Path.Combine(_root, "src"), Path.Combine(_root, "out")));
         Assert.Equal("new", File.ReadAllText(Path.Combine(_root, "out", "a.dll")));
     }
 
@@ -78,8 +78,8 @@ public class SafeCopyTests : IDisposable
         try
         {
             GuardrailPolicy.Current = GuardrailPolicy.Default with { AllowedOutputRoots = [Path.Combine(_root, "allowed")] };
-            Security.ValidateOutputDirectory(Path.Combine(_root, "allowed", "x"));
-            var ex = Assert.Throws<WdiException>(() => Security.ValidateOutputDirectory(Path.Combine(_root, "elsewhere")));
+            Ok(Security.ValidateOutputDirectory(Path.Combine(_root, "allowed", "x")));
+            var ex = Fails(Security.ValidateOutputDirectory(Path.Combine(_root, "elsewhere")));
             Assert.Equal(WdiError.PolicyDenied, ex.Error);
         }
         finally { GuardrailPolicy.Current = saved; }
@@ -124,7 +124,7 @@ public class RoundThreeTests
     [Fact]
     public void Foreign_libwdi_style_packages_need_our_catalog_signature_to_count_as_ours()
     {
-        Assert.False(DriverStore.CatalogSignedByUs("oem999999.inf"));        // no such catalog
+        Assert.False(Ok(DriverStore.CatalogSignedByUs("oem999999.inf")));        // no such catalog
         string dir = Path.Combine(Path.GetTempPath(), "zn-own-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -133,7 +133,7 @@ public class RoundThreeTests
             File.WriteAllText(Path.Combine(dir, "oem5.inf"),
                 "[Version]\nProvider=\"libusbK\"\nClass=libusbK\n[Strings]\nDeviceID=\"VID_1234&PID_5678\"\nDeviceGUID=\"{x}\"\nSourceName=\"Dev Install Disk\"\n");
             File.WriteAllText(Path.Combine(dir, "oem6.inf"), "[Version]\nProvider=\"PlugForge\"\nClass=USBDevice\n");
-            var pkgs = DriverStore.List(infDirectory: dir);
+            var pkgs = Ok(DriverStore.List(infDirectory: dir)).Packages;
             Assert.False(pkgs.Single(p => p.PublishedName == "oem5.inf").GeneratedByUs);
             Assert.True(pkgs.Single(p => p.PublishedName == "oem6.inf").GeneratedByUs);
         }
@@ -145,11 +145,11 @@ public class RoundThreeTests
     {
         // Uses whatever libwdi/PlugForge packages already exist on this machine (skipped when there are none).
         string catRoot = Path.Combine(Environment.SystemDirectory, "CatRoot", "{F750E6C3-38EE-11D1-85E5-00C04FC295EE}");
-        var ours = DriverStore.List().Where(p => string.Equals(p.Provider, "libwdi", StringComparison.OrdinalIgnoreCase)
+        var ours = Ok(DriverStore.List()).Packages.Where(p => string.Equals(p.Provider, "libwdi", StringComparison.OrdinalIgnoreCase)
                                                  && File.Exists(Path.Combine(catRoot, Path.ChangeExtension(p.PublishedName, ".cat")))).ToList();
         foreach (DriverPackage p in ours)
-            Assert.True(DriverStore.CatalogSignedByUs(p.PublishedName), p.PublishedName + " catalog signature/marker check failed");
-        Assert.False(DriverStore.CatalogSignedByUs("oem0.inf") && DriverStore.List().First(p => p.PublishedName == "oem0.inf").Provider?.Contains("Realtek") == true);
+            Assert.True(Ok(DriverStore.CatalogSignedByUs(p.PublishedName)), p.PublishedName + " catalog signature/marker check failed");
+        Assert.False(Ok(DriverStore.CatalogSignedByUs("oem0.inf")) && Ok(DriverStore.List()).Packages.First(p => p.PublishedName == "oem0.inf").Provider?.Contains("Realtek") == true);
     }
 
     [Fact]
@@ -159,13 +159,13 @@ public class RoundThreeTests
         try
         {
             GuardrailPolicy.Current = GuardrailPolicy.Default with { CertificateValidityDays = 30 };
-            using var cert = PlugForge.Core.Pki.SelfSigner.CreateSelfSignedCertificate(@"CN=USB\VID_0001&PID_0002 (PlugForge autogenerated)");
+            using var cert = Ok(PlugForge.Core.Pki.SelfSigner.CreateSelfSignedCertificate(@"CN=USB\VID_0001&PID_0002 (PlugForge autogenerated)"));
             try
             {
                 double days = (cert.NotAfter - DateTime.Now).TotalDays;
                 Assert.InRange(days, 29, 31);
             }
-            finally { PlugForge.Core.Pki.SelfSigner.DeletePrivateKey(cert); }
+            finally { Ok(PlugForge.Core.Pki.SelfSigner.DeletePrivateKey(cert)); }
         }
         finally { GuardrailPolicy.Current = saved; }
     }

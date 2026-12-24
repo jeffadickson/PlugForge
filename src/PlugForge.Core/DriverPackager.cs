@@ -15,29 +15,26 @@ public static class DriverPackager
 {
     private static readonly string[] ArchFolders = ["x86", "amd64", "arm64"];
 
-    public static PrepareResult Prepare(UsbDevice device, string outputDirectory, string infName,
-        PrepareOptions? options = null, ILogger? logger = null)
+    public static Result<PrepareResult, WdiFailure> Prepare(UsbDevice device, string outputDirectory, string infName,
+        PrepareOptions? options = null, ILogger? logger = null) =>
+        Attempt.Run(() => PrepareCore(device, outputDirectory, infName, options ?? new PrepareOptions(), logger ?? NullLogger.Instance));
+
+    private static Result<PrepareResult, WdiFailure> PrepareCore(UsbDevice device, string outputDirectory, string infName, PrepareOptions options, ILogger logger)
     {
-        ArgumentNullException.ThrowIfNull(device);
-        options ??= new PrepareOptions();
-        logger ??= NullLogger.Instance;
         var warnings = new List<string>();
 
         if (!OperatingSystem.IsWindowsVersionAtLeast(10))
-            throw new WdiException(WdiError.NotSupported, "This version of Windows is no longer supported (Windows 10 or later required)");
+            return new WdiFailure(WdiError.NotSupported, "This version of Windows is no longer supported (Windows 10 or later required)");
 
         string infFileName = Path.GetFileName(infName);
         if (!infFileName.EndsWith(".inf", StringComparison.OrdinalIgnoreCase))
-            throw new WdiException(WdiError.InvalidParam, "Inf name provided must have a '.inf' extension");
+            return new WdiFailure(WdiError.InvalidParam, "Inf name provided must have a '.inf' extension");
         if (options.DriverType is < DriverType.WinUsb or > DriverType.User)
-            throw new WdiException(WdiError.InvalidParam, "Unknown driver type");
+            return new WdiFailure(WdiError.InvalidParam, "Unknown driver type");
 
         string outDir = Path.GetFullPath(outputDirectory);
-        try { Directory.CreateDirectory(outDir); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new WdiException(WdiError.Access, $"Unable to create directory '{outDir}' ({ex.Message})", ex);
-        }
+        if (Attempt.Do(() => Directory.CreateDirectory(outDir)).TryGetError(out WdiFailure? noDirectory))
+            return noDirectory with { Error = WdiError.Access, Message = $"Unable to create directory '{outDir}' ({noDirectory.Message})" };
 
         DriverType type = options.DriverType;
 
@@ -46,22 +43,20 @@ public static class DriverPackager
         {
             logger.LogInformation("Custom driver - extracting binaries only (no inf/cat creation)");
             if (options.DriverPackDirectory is null || !Directory.Exists(options.DriverPackDirectory))
-                throw new WdiException(WdiError.NotFound, "A driver pack directory with the user files is required for a custom driver");
-            CopyTree(options.DriverPackDirectory, outDir);
+                return new WdiFailure(WdiError.NotFound, "A driver pack directory with the user files is required for a custom driver");
+            if (CopyTree(options.DriverPackDirectory, outDir).TryGetError(out WdiFailure? userFiles)) return userFiles;
             return new PrepareResult(outDir, "", null, false, type, "", "", ListFiles(outDir), warnings);
         }
 
         if (string.IsNullOrEmpty(device.Description))
-            throw new WdiException(WdiError.InvalidParam, "No device description was given for the device - aborting");
+            return new WdiFailure(WdiError.InvalidParam, "No device description was given for the device - aborting");
 
         // libusb-win32 / libusbK binaries come from the user's driver pack.
         bool lk = false;
         string? packDir = options.DriverPackDirectory;
         if (type is DriverType.LibUsb0 or DriverType.LibUsbK)
         {
-            ValidatePack(type, packDir);
-            CopyTree(packDir!, outDir);
-            VerifyPinnedPack(outDir);
+            if (ValidatePack(type, packDir).Bind(() => CopyTree(packDir!, outDir)).Bind(() => VerifyPinnedPack(outDir)).TryGetError(out WdiFailure? badPack)) return badPack;
             // If the K DLLs are available, add them to the libusb-win32 inf.
             if (type == DriverType.LibUsb0 && ArchFolders.Any(a => File.Exists(Path.Combine(packDir!, a, "libusbK.dll"))))
             {
@@ -80,20 +75,27 @@ public static class DriverPackager
         if (options.UseWcidDriver)
         {
             if (!InfGenerator.MsCompatibleIds.TryGetValue(type, out hardwareId!))
-                throw new WdiException(WdiError.InvalidParam, "WCID is not available for this driver type");
+                return new WdiFailure(WdiError.InvalidParam, "WCID is not available for this driver type");
             useGuid = false;
         }
         else
         {
-            hardwareId = !string.IsNullOrWhiteSpace(options.HardwareId)
-                ? Security.RequireHardwareId(options.HardwareId!)
-                : UsbIds.FormatHardwareId(device.Vid, device.Pid, device.IsComposite, device.Mi);
+            hardwareId = UsbIds.FormatHardwareId(device.Vid, device.Pid, device.IsComposite, device.Mi);
+            if (!string.IsNullOrWhiteSpace(options.HardwareId))
+            {
+                if (!Security.RequireHardwareId(options.HardwareId).TryGetValue(out string? given, out WdiFailure? badId)) return badId;
+                hardwareId = given;
+            }
             useGuid = true;
         }
 
         string interfaceGuid;
         if (options.UseWcidDriver) interfaceGuid = "UNUSED";
-        else if (!string.IsNullOrWhiteSpace(options.DeviceGuid)) interfaceGuid = Security.RequireGuid(options.DeviceGuid!);
+        else if (!string.IsNullOrWhiteSpace(options.DeviceGuid))
+        {
+            if (!Security.RequireGuid(options.DeviceGuid).TryGetValue(out string? given, out WdiFailure? badGuid)) return badGuid;
+            interfaceGuid = given;
+        }
         else if (AndroidDevices.IsAndroidDevice(device.Vid, device.Pid))
         {
             logger.LogInformation("Using Android Device Interface GUID");
@@ -112,10 +114,10 @@ public static class DriverPackager
             EscapeInfString(manufacturer), date, version, useGuid, lk);
 
         // Tokenize + write the inf
-        string template = options.ExternalInf is not null
-            ? File.ReadAllText(options.ExternalInf)
+        Result<string, WdiFailure> template = options.ExternalInf is not null
+            ? Attempt.Get("could not read the external inf", () => File.ReadAllText(options.ExternalInf))
             : InfGenerator.LoadTemplate(InfGenerator.InfTemplates[type]);
-        InfGenerator.WriteInf(infPath, InfGenerator.Expand(template, entities));
+        if (template.Bind(t => InfGenerator.WriteInf(infPath, InfGenerator.Expand(t, entities))).TryGetError(out WdiFailure? noInf)) return noInf;
         logger.LogInformation("Successfully created '{Inf}'", infPath);
 
         // Catalog (requires elevation: it installs a certificate in machine stores)
@@ -137,43 +139,48 @@ public static class DriverPackager
             bool testSigning = SystemInfo.IsTestSigningEnabled();
             logger.LogInformation("Test signing is: {State}", testSigning ? "Enabled" : "Disabled");
 
-            List<string> catList = InfGenerator.ParseCatList(InfGenerator.Expand(
-                InfGenerator.LoadTemplate(InfGenerator.CatTemplates[type]), entities));
+            if (!InfGenerator.LoadTemplate(InfGenerator.CatTemplates[type]).TryGetValue(out string? catTemplate, out WdiFailure? noTemplate)) return noTemplate;
+            List<string> catList = InfGenerator.ParseCatList(InfGenerator.Expand(catTemplate, entities));
             catList.Add(infFileName);
 
             string hwId = "USB\\" + hardwareId;
             string certSubject = options.CertSubject ?? $"CN={hwId} (PlugForge autogenerated)";
 
-            try
+            // Failures are fatal on Windows 10+ unless test signing is enabled.
+            if (CatalogBuilder.Create(catPath, hwId, outDir, catList, logger).TryGetValue(out CatalogContents? contents, out WdiFailure? noCat))
             {
-                CatalogBuilder.Create(catPath, hwId, outDir, catList, logger);
                 resultCat = catPath;
+                foreach (WdiFailure skipped in contents.Skipped) Warn(skipped);
             }
-            catch (WdiException ex)
+            else
             {
-                // Failures are fatal on Windows 10+ unless test signing is enabled.
-                if (!testSigning) throw new WdiException(WdiError.CatMissing, "Could not create cat file: " + ex.Message, ex);
-                logger.LogWarning("Could not create cat file: {Message}", ex.Message);
-                warnings.Add("Could not create cat file: " + ex.Message);
+                noCat = noCat.While("Could not create cat file") with { Error = WdiError.CatMissing };
+                if (!testSigning) return noCat;
+                Warn(noCat);
             }
 
             if (resultCat is not null && !options.DisableSigning)
             {
-                try
+                if (SelfSigner.SelfSignFile(catPath, certSubject, installInStores: true, logger).TryGetValue(out certThumbprint, out WdiFailure? notSigned))
                 {
-                    certThumbprint = SelfSigner.SelfSignFile(catPath, certSubject, installInStores: true, logger);
                     signed = true;
                 }
-                catch (Exception ex) when (ex is WdiException or System.Security.Cryptography.CryptographicException or UnauthorizedAccessException)
+                else
                 {
-                    if (!testSigning) throw new WdiException(WdiError.Unsigned, "Could not sign cat file: " + ex.Message, ex);
-                    logger.LogWarning("Could not sign cat file: {Message}", ex.Message);
-                    warnings.Add("Could not sign cat file: " + ex.Message);
+                    notSigned = notSigned.While("Could not sign cat file") with { Error = WdiError.Unsigned };
+                    if (!testSigning) return notSigned;
+                    Warn(notSigned);
                 }
             }
         }
 
         return new PrepareResult(outDir, infPath, resultCat, signed, type, hardwareId, interfaceGuid, ListFiles(outDir), warnings) { CertThumbprint = certThumbprint };
+
+        void Warn(WdiFailure f)
+        {
+            f.Log(logger, LogLevel.Warning);
+            warnings.Add(f.Message);
+        }
     }
 
     /// <summary>INF [Strings] values are double-quoted: a literal quote is written as two quotes.</summary>
@@ -226,27 +233,27 @@ public static class DriverPackager
 
     /// <summary>
     /// Verifies that the driver pack has everything the INF will copy for this machine's architecture, so a dry run reports
-    /// exactly what a real run would. Throws <see cref="WdiException"/> with the missing files.
+    /// exactly what a real run would. The failure names the missing files.
     /// </summary>
-    public static void ValidatePack(DriverType type, string? packDir)
+    public static Result<WdiFailure> ValidatePack(DriverType type, string? packDir)
     {
-        if (type is not (DriverType.LibUsb0 or DriverType.LibUsbK)) return;
+        if (type is not (DriverType.LibUsb0 or DriverType.LibUsbK)) return Result.Ok<WdiFailure>();
         string arch = SystemInfo.NativeArchFolder();
         if (type == DriverType.LibUsbK && arch == "arm64")
-            throw new WdiException(WdiError.NotSupported, "libusbK has no ARM64 driver; use WinUSB or libusb-win32 on ARM64");
+            return new WdiFailure(WdiError.NotSupported, "libusbK has no ARM64 driver; use WinUSB or libusb-win32 on ARM64");
         if (packDir is null || !Directory.Exists(packDir))
-            throw new WdiException(WdiError.NotFound, $"{type} needs a driver pack directory (x86\\, amd64\\, arm64\\ subfolders with the driver binaries); use --driver-pack");
-        Security.ValidateInputPath(packDir, "driver pack");
+            return new WdiFailure(WdiError.NotFound, $"{type} needs a driver pack directory (x86\\, amd64\\, arm64\\ subfolders with the driver binaries); use --driver-pack");
+        if (Security.ValidateInputPath(packDir, "driver pack").TryGetError(out WdiFailure? badPath)) return badPath;
 
         var missing = RequiredPackFiles(type, arch).Where(f => !File.Exists(Path.Combine(packDir, arch, f))).ToList();
-        if (missing.Count > 0)
-            throw new WdiException(WdiError.NotFound, $"Driver pack '{packDir}' is missing for {arch}: {string.Join(", ", missing.Select(m => $"{arch}\\{m}"))}");
+        return Result.FromCondition(missing.Count == 0,
+            new WdiFailure(WdiError.NotFound, $"Driver pack '{packDir}' is missing for {arch}: {string.Join(", ", missing.Select(m => $"{arch}\\{m}"))}"));
     }
 
     private const int MaxCopyFiles = 200;
     private const long MaxCopyBytes = 256L * 1024 * 1024;
 
-    private static void CopyTree(string source, string destination)
+    private static Result<WdiFailure> CopyTree(string source, string destination)
     {
         // Bounded and reparse-point free: a pack directory is untrusted input that is copied as administrator.
         string srcRoot = Path.GetFullPath(source);
@@ -257,11 +264,11 @@ public static class DriverPackager
             if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) continue;
             string? dir = Path.GetDirectoryName(f);
             if (dir is not null && Security.HasReparsePoint(dir) && !string.Equals(dir, srcRoot, StringComparison.OrdinalIgnoreCase)) continue;
-            if (++files > MaxCopyFiles) throw new WdiException(WdiError.Overflow, $"Driver pack has more than {MaxCopyFiles} files");
+            if (++files > MaxCopyFiles) return new WdiFailure(WdiError.Overflow, $"Driver pack has more than {MaxCopyFiles} files");
             bytes += new FileInfo(f).Length;
-            if (bytes > MaxCopyBytes) throw new WdiException(WdiError.Overflow, "Driver pack is larger than 256 MB");
+            if (bytes > MaxCopyBytes) return new WdiFailure(WdiError.Overflow, "Driver pack is larger than 256 MB");
         }
-        CopyTreeCore(source, destination);
+        return Attempt.Do("could not copy the driver pack", () => CopyTreeCore(source, destination));
     }
 
     private static void CopyTreeCore(string source, string destination)
@@ -282,10 +289,10 @@ public static class DriverPackager
             .ToList();
 
     /// <summary>When the policy pins pack hashes, every binary in <paramref name="stagedDirectory"/> must be one of them.</summary>
-    private static void VerifyPinnedPack(string stagedDirectory)
+    private static Result<WdiFailure> VerifyPinnedPack(string stagedDirectory)
     {
         string[] pins = GuardrailPolicy.Current.PinnedPackHashes;
-        if (pins.Length == 0) return;
+        if (pins.Length == 0) return Result.Ok<WdiFailure>();
         var allowed = new HashSet<string>(pins.Select(p => p.Trim().ToLowerInvariant()), StringComparer.Ordinal);
         var offenders = new List<string>();
         foreach (string f in Directory.EnumerateFiles(stagedDirectory, "*", SearchOption.AllDirectories))
@@ -295,7 +302,7 @@ public static class DriverPackager
             string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(s)).ToLowerInvariant();
             if (!allowed.Contains(hash)) offenders.Add($"{Path.GetRelativePath(stagedDirectory, f)} ({hash[..12]}...)");
         }
-        if (offenders.Count > 0)
-            throw new WdiException(WdiError.PolicyDenied, $"Driver pack file(s) not pinned by the policy (pinnedPackHashes): {string.Join(", ", offenders)}");
+        return Result.FromCondition(offenders.Count == 0,
+            new WdiFailure(WdiError.PolicyDenied, $"Driver pack file(s) not pinned by the policy (pinnedPackHashes): {string.Join(", ", offenders)}"));
     }
 }

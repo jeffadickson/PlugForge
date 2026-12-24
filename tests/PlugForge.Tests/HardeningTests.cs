@@ -28,24 +28,24 @@ public class HardeningTests
     [InlineData(@"C:\temp\file.txt:stream")]
     public void Device_unc_and_stream_paths_are_rejected(string path)
     {
-        Assert.Throws<WdiException>(() => Security.ValidateOutputDirectory(path));
-        Assert.Throws<WdiException>(() => Security.ValidateInputPath(path, "x"));
+        Fails(Security.ValidateOutputDirectory(path));
+        Fails(Security.ValidateInputPath(path, "x"));
     }
 
     [Fact]
     public void Short_names_and_dot_segments_cannot_dodge_the_protected_roots()
     {
         string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        Assert.Throws<WdiException>(() => Security.ValidateOutputDirectory(windows.ToUpperInvariant() + @"\.\Temp\.."));
-        Assert.Throws<WdiException>(() => Security.ValidateOutputDirectory(@"C:\PROGRA~1\x"));
-        Assert.Throws<WdiException>(() => Security.ValidateOutputDirectory(@"C:\PROGRA~1\PlugForge"));
+        Fails(Security.ValidateOutputDirectory(windows.ToUpperInvariant() + @"\.\Temp\.."));
+        Fails(Security.ValidateOutputDirectory(@"C:\PROGRA~1\x"));
+        Fails(Security.ValidateOutputDirectory(@"C:\PROGRA~1\PlugForge"));
     }
 
     [Fact]
     public void Staging_directory_is_admin_only_when_elevated()
     {
         if (!SystemInfo.IsElevated()) return;           // creating it needs elevation
-        string dir = Security.CreateAdminStagingDirectory();
+        string dir = Ok(Security.CreateAdminStagingDirectory());
         try { Assert.True(Security.IsAdminOnlyWritable(dir)); }
         finally { Directory.Delete(dir, true); }
     }
@@ -64,7 +64,7 @@ public class HardeningTests
         {
             GuardrailPolicy.Current = GuardrailPolicy.Default with { PinnedPackHashes = ["00" + new string('a', 62)] };
             var device = new UsbDevice { Vid = 1, Pid = 2, Description = "Board" };
-            var ex = Assert.Throws<WdiException>(() => DriverPackager.Prepare(device, Path.Combine(root, "out"), "p.inf",
+            var ex = Fails(DriverPackager.Prepare(device, Path.Combine(root, "out"), "p.inf",
                 new PrepareOptions { DriverType = DriverType.LibUsb0, DisableCat = true, DriverPackDirectory = Path.Combine(root, "pack") }));
             Assert.Equal(WdiError.PolicyDenied, ex.Error);
             Assert.Contains("not pinned", ex.Message);
@@ -72,8 +72,8 @@ public class HardeningTests
             // Pin the real hash of the single content ("x") and it passes.
             string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("x"u8.ToArray())).ToLowerInvariant();
             GuardrailPolicy.Current = GuardrailPolicy.Default with { PinnedPackHashes = [hash] };
-            var ok = DriverPackager.Prepare(device, Path.Combine(root, "out2"), "p.inf",
-                new PrepareOptions { DriverType = DriverType.LibUsb0, DisableCat = true, DriverPackDirectory = Path.Combine(root, "pack") });
+            var ok = Ok(DriverPackager.Prepare(device, Path.Combine(root, "out2"), "p.inf",
+                new PrepareOptions { DriverType = DriverType.LibUsb0, DisableCat = true, DriverPackDirectory = Path.Combine(root, "pack") }));
             Assert.True(File.Exists(ok.InfPath));
         }
         finally

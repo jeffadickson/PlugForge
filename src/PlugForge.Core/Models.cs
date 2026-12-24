@@ -75,18 +75,6 @@ public static class WdiErrorExtensions
     };
 }
 
-/// <summary>Exception carrying a libwdi style error code.</summary>
-public sealed class WdiException : Exception
-{
-    public WdiError Error { get; }
-
-    public WdiException(WdiError error, string? message = null, Exception? inner = null)
-        : base(message ?? error.Describe(), inner)
-    {
-        Error = error;
-    }
-}
-
 /// <summary>A USB device as seen by the Windows PnP manager (libwdi's <c>wdi_device_info</c>).</summary>
 public sealed record UsbDevice
 {

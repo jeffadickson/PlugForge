@@ -51,7 +51,7 @@ root.Subcommands.Add(list);
 // ---- vendor -------------------------------------------------------------------------------------------------------
 var vendorArg = new Argument<string>("vid") { Description = "Vendor id in hex (e.g. 045E)" };
 var vendor = new Command("vendor", "Look up a USB vendor name from its VID (an unknown VID is not an error: found=false)") { vendorArg };
-vendor.SetAction(pr => Cli.Execute(pr, json, () => PlugForgeOperations.Vendor(PlugForgeOperations.ParseId(pr.GetValue(vendorArg)!, "VID"))));
+vendor.SetAction(pr => Cli.Execute(pr, json, () => UsbIds.ParseId(pr.GetValue(vendorArg)!, "VID").Match(PlugForgeOperations.Vendor, f => f)));
 root.Subcommands.Add(vendor);
 
 // ---- info / policy ------------------------------------------------------------------------------------------------
@@ -105,12 +105,15 @@ void AddOptions(Command cmd, IEnumerable<Option> options)
 
 bool Has(ParseResult pr, params string[] names) => pr.Tokens.Any(t => names.Contains(t.Value));
 
-DriverRequest ToRequest(ParseResult pr, bool withType = true) => new()
+/// Builds the request and hands it to the operation; an id that does not parse is the operation's failure.
+OperationResult With(ParseResult pr, bool withType, Func<DriverRequest, OperationResult> operation) => ToRequest(pr, withType).Match(operation, f => f);
+
+Result<DriverRequest, WdiFailure> ToRequest(ParseResult pr, bool withType) => UsbIds.ParseDevice(pr.GetValue(c.Vid), pr.GetValue(c.Pid), pr.GetValue(c.Mi)).Map(ids => new DriverRequest
 {
     DeviceId = pr.GetValue(c.Device),
-    Vid = pr.GetValue(c.Vid) is { } v ? PlugForgeOperations.ParseId(v, "VID") : null,
-    Pid = pr.GetValue(c.Pid) is { } p ? PlugForgeOperations.ParseId(p, "PID") : null,
-    Mi = pr.GetValue(c.Mi) is { } m ? (byte)PlugForgeOperations.ParseId(m, "MI") : null,
+    Vid = ids.Vid,
+    Pid = ids.Pid,
+    Mi = ids.Mi,
     Serial = pr.GetValue(c.Serial),
     Location = pr.GetValue(c.Location),
     AllMatching = pr.GetValue(c.AllMatching),
@@ -132,14 +135,14 @@ DriverRequest ToRequest(ParseResult pr, bool withType = true) => new()
     TimeoutMs = Has(pr, "--timeout", "-T") ? pr.GetValue(timeout) : 120_000,
     KeepFiles = Has(pr, "--keep-files"),
     DryRun = Has(pr, "--dry-run"),
-};
+});
 
 // ---- extract / prepare / inf --------------------------------------------------------------------------------------
 Command MakeExtract(string name, string description)
 {
     var cmd = new Command(name, description);
     AddOptions(cmd, [.. Identity(), .. Naming(), .. DriverChoice(), .. Signing(), outDir, dryRun]);
-    cmd.SetAction(pr => Cli.Execute(pr, json, () => PlugForgeOperations.Prepare(ToRequest(pr) with { Out = pr.GetValue(outDir) ?? Cli.Ini.DefaultDir }, Cli.CreateLogger(pr.GetValue(logLevel)))));
+    cmd.SetAction(pr => Cli.Execute(pr, json, () => With(pr, true, r => PlugForgeOperations.Prepare(r with { Out = r.Out ?? Cli.Ini.DefaultDir }, Cli.CreateLogger(pr.GetValue(logLevel))))));
     return cmd;
 }
 root.Subcommands.Add(MakeExtract("extract", "Extract the driver files (inf, catalog, binaries) to a directory without installing (Zadig's \"Extract Files\")"));
@@ -147,7 +150,7 @@ root.Subcommands.Add(MakeExtract("prepare", "Alias of extract"));
 
 var inf = new Command("inf", "INF wizard: write an INF for any hardware id (no catalog, no installation; works for devices that are not connected)");
 AddOptions(inf, [.. Identity(), .. Naming(), .. DriverChoice(), outDir, dryRun]);
-inf.SetAction(pr => Cli.Execute(pr, json, () => PlugForgeOperations.Inf(ToRequest(pr), Cli.CreateLogger(pr.GetValue(logLevel)))));
+inf.SetAction(pr => Cli.Execute(pr, json, () => With(pr, true, r => PlugForgeOperations.Inf(r, Cli.CreateLogger(pr.GetValue(logLevel))))));
 root.Subcommands.Add(inf);
 
 // ---- install / replace / reinstall --------------------------------------------------------------------------------
@@ -157,7 +160,7 @@ Command MakeInstall(string name, string description, InstallMode mode, bool with
     Option[] driverOptions = withType ? DriverChoice() : [c.Guid, c.Pack, c.Preset];
     AddOptions(cmd, [.. Identity(), .. Naming(), .. driverOptions, .. Signing(), outDir, filter, timeout, keep, dryRun]);
     cmd.SetAction(pr => Cli.Execute(pr, json, () =>
-        PlugForgeOperations.Install(ToRequest(pr, withType), mode, Cli.CreateLogger(pr.GetValue(logLevel)))));
+        With(pr, withType, r => PlugForgeOperations.Install(r, mode, Cli.CreateLogger(pr.GetValue(logLevel))))));
     return cmd;
 }
 root.Subcommands.Add(MakeInstall("install", "Install a driver for a device (connected or not). Requires an elevated prompt, or `elevated setup` once.", InstallMode.Install, true));
@@ -169,13 +172,13 @@ Command MakeDeviceCommand(string name, string description, Func<DriverRequest, b
 {
     var cmd = new Command(name, description);
     AddOptions(cmd, [.. Identity(), dryRun]);
-    cmd.SetAction(pr => Cli.Execute(pr, json, () => body(ToRequest(pr, withType: false), Has(pr, "--dry-run"), Cli.CreateLogger(pr.GetValue(logLevel)))));
+    cmd.SetAction(pr => Cli.Execute(pr, json, () => With(pr, false, r => body(r, r.DryRun, Cli.CreateLogger(pr.GetValue(logLevel))))));
     return cmd;
 }
 var backupOpt = new Option<string?>("--backup") { Description = "Export the removed driver packages and device certificate to this folder first (undo)" };
 var restoreCmd = new Command("restore", "Restore a device's default driver (removes the PlugForge/libusb packages bound or published for it and its certificate, then rescans). Requires an elevated prompt, or `elevated setup` once.");
 AddOptions(restoreCmd, [.. Identity(), dryRun, backupOpt]);
-restoreCmd.SetAction(pr => Cli.Execute(pr, json, () => PlugForgeOperations.Restore(ToRequest(pr, withType: false) with { Backup = pr.GetValue(backupOpt) }, Has(pr, "--dry-run"), Cli.CreateLogger(pr.GetValue(logLevel)))));
+restoreCmd.SetAction(pr => Cli.Execute(pr, json, () => With(pr, false, r => PlugForgeOperations.Restore(r with { Backup = pr.GetValue(backupOpt) }, r.DryRun, Cli.CreateLogger(pr.GetValue(logLevel))))));
 root.Subcommands.Add(restoreCmd);
 root.Subcommands.Add(MakeDeviceCommand("enable", "Enable a device", (r, dry, log) => PlugForgeOperations.DeviceControl("enable", r, dry, log)));
 root.Subcommands.Add(MakeDeviceCommand("disable", "Disable a device", (r, dry, log) => PlugForgeOperations.DeviceControl("disable", r, dry, log)));
@@ -275,16 +278,14 @@ cert.SetAction(pr => Cli.Execute(pr, json, () =>
     string file = pr.GetValue(certFile)!;
     if (!Has(pr, "--dry-run")) return PlugForgeOperations.TrustCertificate(file, pr.GetValue(yes));
     if (!File.Exists(file)) return OperationResult.Fail(WdiError.NotFound, $"File not found: {file}");
-    try
+    return Attempt.Get(() =>
     {
         using X509Certificate2 x = X509CertificateLoader.LoadCertificate(File.ReadAllBytes(file));
         return OperationResult.Ok($"[dry run] would trust '{x.Subject}' (thumbprint {x.Thumbprint}, expires {x.NotAfter:yyyy-MM-dd}) as a Trusted Publisher machine-wide",
             new { dryRun = true, subject = x.Subject, thumbprint = x.Thumbprint, notAfter = x.NotAfter });
-    }
-    catch (System.Security.Cryptography.CryptographicException ex)
-    {
-        return OperationResult.Fail(WdiError.InvalidParam, "Not a valid certificate file: " + ex.Message);
-    }
+    }).Match(r => r, f => f.Cause is System.Security.Cryptography.CryptographicException
+        ? OperationResult.Fail(WdiError.InvalidParam, "Not a valid certificate file: " + f.Message)
+        : f);
 }));
 root.Subcommands.Add(cert);
 
@@ -302,16 +303,8 @@ var run = new Command("run",
 {
     runFile, runText,
 };
-run.SetAction(pr => Cli.Guard(json: true, () =>
-{
-    string? text = pr.GetValue(runText);
-    string? file = pr.GetValue(runFile);
-    text ??= file is null || file == "-" ? Console.In.ReadToEnd() : File.ReadAllText(file);
-    string output = JsonCommands.Run(text, requireConfirm: false, Cli.CreateLogger(pr.GetValue(logLevel)));
-    Console.WriteLine(output);
-    using JsonDocument doc = JsonDocument.Parse(output);
-    return Cli.ExitCodeOf(doc.RootElement);
-}));
+run.SetAction(pr => Cli.PrintEnvelope(Cli.ReadCommands(pr.GetValue(runText), pr.GetValue(runFile))
+    .Map(text => JsonCommands.Run(text, requireConfirm: false, Cli.CreateLogger(pr.GetValue(logLevel))))));
 noJson.Add(run);
 root.Subcommands.Add(run);
 
@@ -329,24 +322,19 @@ elSetup.SetAction(pr => Cli.Execute(pr, json, () => ElevatedRunner.Setup(logger:
 var elRemove = new Command("remove", "Remove the scheduled task and its request directory (run elevated)");
 elRemove.SetAction(pr => Cli.Execute(pr, json, () => ElevatedRunner.Remove(Cli.CreateLogger(pr.GetValue(logLevel)))));
 var elStatus = new Command("status", "Show whether the no-UAC runner is installed");
-elStatus.SetAction(pr => Cli.Execute(pr, json, () => OperationResult.Ok(
-    ElevatedRunner.IsInstalled ? "installed" : "not installed", new { installed = ElevatedRunner.IsInstalled, task = ElevatedRunner.TaskName, elevated = SystemInfo.IsElevated() })));
+elStatus.SetAction(pr => Cli.Execute(pr, json, () => ElevatedRunner.QueryInstalled().Match(installed => OperationResult.Ok(
+    installed ? "installed" : "not installed", new { installed, task = ElevatedRunner.TaskName, elevated = SystemInfo.IsElevated() }), f => f)));
 var elFile = new Argument<string?>("file") { Description = "JSON command file, or - for stdin", Arity = ArgumentArity.ZeroOrOne };
 var elText = new Option<string?>("--command", "-c") { Description = "Inline JSON instead of a file" };
 var elRun = new Command("run", "Send JSON commands to the elevated runner and print the result (same JSON as `run`; output is always JSON)") { elFile, elText };
-elRun.SetAction(pr => Cli.Guard(json: true, () =>
+elRun.SetAction(pr => Cli.PrintEnvelope(Cli.ReadCommands(pr.GetValue(elText), pr.GetValue(elFile)).Bind(text =>
 {
-    string text = pr.GetValue(elText) ?? (pr.GetValue(elFile) is { } f && f != "-" ? File.ReadAllText(f) : Console.In.ReadToEnd());
-    string output = SystemInfo.IsElevated()
-        ? JsonCommands.Run(text, requireConfirm: false, Cli.CreateLogger(pr.GetValue(logLevel)))
-        : ElevatedRunner.Run(text, logger: Cli.CreateLogger(pr.GetValue(logLevel)));
-    Console.WriteLine(output);
-    using JsonDocument doc = JsonDocument.Parse(output);
-    return Cli.ExitCodeOf(doc.RootElement);
-}));
+    ILogger logger = Cli.CreateLogger(pr.GetValue(logLevel));
+    return SystemInfo.IsElevated() ? Result.Ok<string, WdiFailure>(JsonCommands.Run(text, requireConfirm: false, logger)) : ElevatedRunner.Run(text, logger: logger);
+})));
 noJson.Add(elRun);
 var elServe = new Command("serve", "(internal) process queued requests; started by the scheduled task") { Hidden = true };
-elServe.SetAction(pr => { ElevatedRunner.Serve(Cli.CreateLogger(pr.GetValue(logLevel))); return 0; });
+elServe.SetAction(pr => ElevatedRunner.Serve(Cli.CreateLogger(pr.GetValue(logLevel))).Match(_ => 0, f => Cli.Fail(false, f)));
 noJson.Add(elServe);
 foreach (Command sub in new[] { elSetup, elRemove, elStatus, elRun, elServe }) elevated.Subcommands.Add(sub);
 root.Subcommands.Add(elevated);
@@ -391,7 +379,7 @@ mcp.SetAction(async (pr, ct) =>
         await McpHost.RunStdioAsync(args, pr.GetValue(logLevel), ct);
         return 0;
     }
-    catch (OperationCanceledException) { return 0; }
+    catch (OperationCanceledException) { return 0; }      // Ctrl+C is how this server is stopped, not a failure
 });
 noJson.Add(mcp);
 root.Subcommands.Add(mcp);
@@ -437,13 +425,18 @@ try
 {
     // Global setup: debug log file, zadig.ini defaults and the guardrail policy (it fails closed if its file is unusable).
     Cli.LogFile = parsed.GetValue(logFile);
-    Cli.Ini = IniFiles.LoadIni(parsed.GetValue(iniFile));
-    if (parsed.GetValue(policyFile) is { } pf) GuardrailPolicy.Current = GuardrailPolicy.Load(pf);
+    if (!IniFiles.LoadIni(parsed.GetValue(iniFile)).TryGetValue(out ZadigIni? ini, out WdiFailure? noIni)) return Cli.Fail(wantsJson, noIni);
+    Cli.Ini = ini;
+    if (parsed.GetValue(policyFile) is { } pf)
+    {
+        if (!GuardrailPolicy.Load(pf).TryGetValue(out GuardrailPolicy? given, out WdiFailure? noPolicy)) return Cli.Fail(wantsJson, noPolicy);
+        GuardrailPolicy.Current = given;
+    }
     return await parsed.InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
 }
 catch (Exception ex) when (ex is not OutOfMemoryException)
 {
-    return Cli.Fail(wantsJson, ex);
+    return Cli.Fail(wantsJson, WdiFailure.From(ex));      // the last line of defence: a bug is reported as one line, never as a crash
 }
 
 static int Distance(string a, string b)

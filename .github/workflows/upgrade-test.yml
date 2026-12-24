@@ -23,6 +23,8 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/checkout@v4
         with:
           repository: jeffadickson/lacquer
@@ -30,7 +32,9 @@ jobs:
           path: lacquer
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Publish an OLD (1.0.0) and a NEW (1.1.0) build
         shell: pwsh

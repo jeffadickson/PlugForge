@@ -78,3 +78,64 @@ jobs:
 
           & .\scripts\Uninstall-PlugForge.ps1; if ($LASTEXITCODE) { throw 'uninstall failed' }
           if (Test-Path $exe) { throw 'plugforge.exe is still installed after uninstall' }
+
+  # The installer and `plugforge update`: install 1.0.0 from the .msi, let it update itself to 1.1.0 from a local release folder, uninstall.
+  self-update:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: jeffadickson/lacquer
+          token: ${{ secrets.LACQUER_TOKEN }}
+          path: lacquer
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Build the installer for 1.0.0 and 1.1.0
+        shell: pwsh
+        run: |
+          $env:LACQUER_DIR = Join-Path $PWD 'lacquer'
+          $feed = Join-Path $env:RUNNER_TEMP 'feed'
+          .\build\Pack-Installer.ps1 -Version 1.0.0 -UpdateSource $feed -OutputDir (Join-Path $env:RUNNER_TEMP 'old')
+          .\build\Pack-Installer.ps1 -Version 1.1.0 -UpdateSource $feed -OutputDir $feed
+
+      - name: Install, update, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:ProgramFiles 'PlugForge.App'
+          $exe = Join-Path $root 'current\plugforge.exe'
+          $msi = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'old') -Filter *.msi).FullName
+          $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec exited $($p.ExitCode)" }
+          if (-not (Test-Path $exe)) { throw "$exe is missing after the install" }
+          & $exe harden --yes; if ($LASTEXITCODE) { throw 'harden failed' }
+
+          $found = & $exe update --json | ConvertFrom-Json
+          if (-not $found.data.updateAvailable -or $found.data.latest -ne '1.1.0') { throw "the update was not found: $($found | ConvertTo-Json)" }
+          & $exe update --yes; if ($LASTEXITCODE) { throw 'update --yes failed' }
+
+          $deadline = (Get-Date).AddMinutes(5)      # Update.exe replaces the program after the command has ended
+          do {
+            Start-Sleep 2
+            $now = if (Test-Path $exe) { (Get-Item $exe).VersionInfo.ProductVersion } else { 'being replaced' }
+          } until ($now -like '1.1.0*' -or (Get-Date) -gt $deadline)
+          if ($now -notlike '1.1.0*') {
+            Get-Content (Join-Path $env:LOCALAPPDATA 'velopack\*.log') -Tail 60 -ErrorAction SilentlyContinue
+            throw "still at $now five minutes after the update"
+          }
+          & $exe update --json | Out-Null; if ($LASTEXITCODE) { throw 'the updated program does not run' }
+
+          $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall exited $($p.ExitCode)" }
+          if (Test-Path $exe) { throw 'plugforge.exe is still installed after the uninstall' }

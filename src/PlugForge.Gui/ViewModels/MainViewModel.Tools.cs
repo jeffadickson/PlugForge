@@ -81,6 +81,7 @@ public sealed partial class MainViewModel
         RestartDeviceCommand.NotifyCanExecuteChanged();
         ExportCommand.NotifyCanExecuteChanged();
         CheckUpdatesCommand.NotifyCanExecuteChanged();
+        CheckZadigCommand.NotifyCanExecuteChanged();
         LoadPresetCommand.NotifyCanExecuteChanged();
         LoadIniCommand.NotifyCanExecuteChanged();
     }
@@ -165,12 +166,45 @@ public sealed partial class MainViewModel
     }
 
     // ---- updates -----------------------------------------------------------------------------------------------------
+    /// <summary>Looks for a newer PlugForge and offers to install it.</summary>
     [RelayCommand(CanExecute = nameof(NotBusy))]
     private async Task CheckUpdatesAsync()
     {
+        OperationResult found = await WhileBusyAsync("Checking for updates...", () => PlugForgeOperations.Update(install: false, _logger));
+        Report(found);
+        if (found.Data is not AppUpdateStatus { UpdateAvailable: true } update || Confirm is null) return;
+
+        string size = update.DownloadBytes is { } bytes ? $" ({bytes / 1048576.0:0} MB)" : "";
+        if (!await Confirm("Update PlugForge", $"PlugForge {update.Latest} is available{size}; you have {update.Current}.\n\nPlugForge closes to install it. Open it again when the update has finished."))
+        {
+            StatusText = "Not updated.";
+            return;
+        }
+        await InstallUpdateAsync();
+    }
+
+    /// <summary>Installs the newest version and closes. A protected copy needs an administrator: then an elevated window takes over (<c>--install-update</c>).</summary>
+    public async Task InstallUpdateAsync()
+    {
+        OperationResult installed = await WhileBusyAsync("Downloading the update...", () => PlugForgeOperations.Update(install: true, _logger));
+        if (installed.Error == WdiError.NeedsAdmin && NeedsElevation)
+        {
+            Relaunch("--install-update");
+            return;
+        }
+        Report(installed);
+        if (installed.Success && installed.Data is AppUpdateStatus { UpdateAvailable: true }) Exit?.Invoke();      // Update.exe is waiting for this
+    }
+
+    [RelayCommand(CanExecute = nameof(NotBusy))]
+    private async Task CheckZadigAsync() =>
+        Report(await WhileBusyAsync("Checking for a new Zadig release...", () => PlugForgeOperations.CheckUpdates(_logger)));
+
+    private async Task<OperationResult> WhileBusyAsync(string status, Func<OperationResult> operation)
+    {
         IsBusy = true;
-        StatusText = "Checking for updates...";
-        try { Report(await Task.Run(() => PlugForgeOperations.CheckUpdates(_logger))); }
+        StatusText = status;
+        try { return await Task.Run(() => Attempt.Operation(operation)); }
         finally { IsBusy = false; }
     }
 

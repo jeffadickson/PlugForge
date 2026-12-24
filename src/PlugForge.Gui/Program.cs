@@ -1,6 +1,7 @@
 using Avalonia;
 using PlugForge.Core;
 using PlugForge.Gui.ViewModels;
+using Velopack;
 
 namespace PlugForge.Gui;
 
@@ -9,6 +10,8 @@ public sealed record StartupOptions
     public bool ListAll { get; init; }
     public bool Advanced { get; init; }
     public bool Smoke { get; init; }
+    /// <summary>Install the newest version right away (an elevated window started by "Check for updates").</summary>
+    public bool InstallUpdate { get; init; }
     public bool Demo { get; init; }
     public string? ScreenshotPath { get; init; }
     public int Width { get; init; } = 960;
@@ -29,6 +32,7 @@ public sealed record StartupOptions
         ListAll = args.Contains("--list-all", StringComparer.OrdinalIgnoreCase),
         Advanced = args.Contains("--advanced", StringComparer.OrdinalIgnoreCase),
         Smoke = args.Contains("--smoke", StringComparer.OrdinalIgnoreCase),
+        InstallUpdate = args.Contains("--install-update", StringComparer.OrdinalIgnoreCase),
         Demo = args.Contains("--demo", StringComparer.OrdinalIgnoreCase),
         ScreenshotPath = ValueOf(args, "--screenshot"),
         Width = int.TryParse(ValueOf(args, "--width"), out int w) ? w : 960,
@@ -45,6 +49,10 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // First: the installer and Update.exe start the program with their own arguments and expect it to end at once.
+        // A downloaded update is never applied just because the program starts; the user asks for it.
+        VelopackApp.Build().SetArgs(args).SetAutoApplyOnStartup(false).Run();
+
         StartupOptions options = StartupOptions.Parse(args);
         if (options.Smoke) return Smoke(options);
 

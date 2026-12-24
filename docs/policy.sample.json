@@ -49,8 +49,11 @@
   // false = only packages PlugForge/libwdi generated may be removed; true also permits vendor packages (dangerous).
   "allowRemoveAnyDriverPackage": false,
 
-  // Allow check-updates (one anonymous request to api.github.com, no user data).
+  // Allow check-updates and update (anonymous requests to GitHub, no user data).
   "allowNetwork": true,
+
+  // Allow `update --yes` to replace PlugForge with a newer release. false = versions are rolled out centrally.
+  "allowSelfUpdate": true,
 
   // A driver pack's install-filter.exe runs elevated: it runs only if its SHA-256 is in pinnedPackHashes (or this is true).
   "allowUnpinnedPackExecutables": false,

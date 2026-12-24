@@ -75,8 +75,11 @@ public sealed record GuardrailPolicy
     /// <summary>Allow removing (uninstalling) device nodes.</summary>
     public bool AllowDeviceRemoval { get; init; }
 
-    /// <summary>Allow the update check (one anonymous request to api.github.com).</summary>
+    /// <summary>Allow the update checks (anonymous requests to GitHub).</summary>
     public bool AllowNetwork { get; init; } = true;
+
+    /// <summary>Allow <c>update --yes</c> to replace PlugForge with a newer release. Turn it off where versions are rolled out centrally.</summary>
+    public bool AllowSelfUpdate { get; init; } = true;
 
     /// <summary>Allow running an executable from a driver pack (libusb-win32 install-filter.exe, run elevated) whose SHA-256 is not listed in pinnedPackHashes. Default false.</summary>
     public bool AllowUnpinnedPackExecutables { get; init; }
@@ -413,6 +416,12 @@ public sealed record GuardrailPolicy
                                  "(set allowRemoveAnyDriverPackage to permit)");
         return Decision.Allow;
     }
+
+    /// <summary>Replacing PlugForge itself with a newer release.</summary>
+    public Decision EvaluateSelfUpdate() =>
+        ReadOnly ? Decision.Deny(ReadOnlyReason)
+        : !AllowSelfUpdate ? Decision.Deny("updating PlugForge from here is not allowed by policy (allowSelfUpdate is false)")
+        : Decision.Allow;
 
     public Decision EvaluateTrustCertificate() =>
         ReadOnly ? Decision.Deny(ReadOnlyReason)

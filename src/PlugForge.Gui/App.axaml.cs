@@ -70,7 +70,8 @@ public sealed class App : Application
 
             window.Opened += async (_, _) =>
             {
-                if (Options.Demo) { vm.LoadDemo(); vm.ApplyDemoState(Options.State); } else vm.RefreshCommand.Execute(null);
+                if (Options.Demo) { vm.LoadDemo(); vm.ApplyDemoState(Options.State); } else await vm.RefreshCommand.ExecuteAsync(null);
+                if (Options.InstallUpdate) await vm.InstallUpdateAsync();
                 if (Options.ScreenshotPath is { } path)
                 {
                     await Task.Delay(500);                        // list and card containers are realised lazily

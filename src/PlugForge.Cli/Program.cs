@@ -11,7 +11,7 @@ using PlugForge.Mcp;
 
 // Every Zadig function is one command: list, vendor, info, policy, extract/prepare, inf, install, replace, reinstall, restore,
 // enable/disable/restart/remove-device, drivers, driver-remove, tree, export, pack-verify, cert-list, cert-cleanup, harden,
-// audit-verify, trust-cert, check-updates, run (JSON commands), elevated (no-UAC runner), tui, mcp, completion, exit-codes.
+// audit-verify, trust-cert, check-updates, update, run (JSON commands), elevated (no-UAC runner), tui, mcp, completion, exit-codes.
 //
 // Output contract: results go to stdout (text, or one JSON envelope with --json), diagnostics and logs go to stderr.
 // Exit codes: 0 = success, otherwise |WdiError| (see `plugforge exit-codes`); 2 is also used for command-line usage errors.
@@ -293,6 +293,10 @@ root.Subcommands.Add(cert);
 var updates = new Command("check-updates", "Check upstream Zadig (pbatard/libwdi releases) for a newer version");
 updates.SetAction(pr => Cli.Execute(pr, json, () => PlugForgeOperations.CheckUpdates(Cli.CreateLogger(pr.GetValue(logLevel)))));
 root.Subcommands.Add(updates);
+
+var update = new Command("update", "Look for a newer PlugForge and, with --yes, install it (only for a copy installed with the PlugForge installer; needs an elevated prompt)") { yes, dryRun };
+update.SetAction(pr => Cli.Execute(pr, json, () => PlugForgeOperations.Update(install: pr.GetValue(yes) && !Has(pr, "--dry-run"), Cli.CreateLogger(pr.GetValue(logLevel)))));
+root.Subcommands.Add(update);
 
 // ---- run (JSON commands) ------------------------------------------------------------------------------------------
 var runFile = new Argument<string?>("file") { Description = "JSON command file, or - for stdin", Arity = ArgumentArity.ZeroOrOne };

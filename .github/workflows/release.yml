@@ -1,5 +1,6 @@
-# Release workflow: on a version tag (v1.2.3) build, test, publish a self-contained win-x64 CLI, zip it with a SHA-256 file and
-# attach both to a GitHub release.
+# Release workflow: on a version tag (v1.2.3) build, test, publish a self-contained CLI, zip it with a SHA-256 file, build the installer
+# (GUI + CLI, win-x64) and attach everything to a GitHub release. Installed copies find new versions there (`plugforge update`), which needs
+# a PUBLIC repository: they ask GitHub anonymously. A tag with a suffix (v1.2.3-beta.1) becomes a pre-release, which is never offered as an update.
 #
 # PREREQUISITE - Lacquer is a PRIVATE repository (jeffadickson/lacquer) that PlugForge.Tui, and therefore the CLI, depends on.
 # Create a fine-grained personal access token with read access to that repository and store it as the repository secret
@@ -96,6 +97,7 @@ jobs:
               if ($r.Status -ne 'Valid') { throw "Signing $($_.Name) failed: $($r.StatusMessage)" }
           }
           "signed=true" >> $env:GITHUB_OUTPUT
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
 
       - name: Manifest, zip and hash
         id: pack
@@ -116,6 +118,23 @@ jobs:
             $assets += "$name.zip", "$name.zip.sha256"
           }
           "assets=$($assets -join ',')" >> $env:GITHUB_OUTPUT
+
+      # The .msi for people, and the package + feed that `plugforge update` reads. Velopack finds those two by name, so only the .msi is renamed.
+      - name: Build the installer and the update package
+        id: installer
+        shell: pwsh
+        run: |
+          $env:LACQUER_DIR = Join-Path $PWD 'lacquer'
+          $v = '${{ steps.version.outputs.version }}'
+          .\build\Pack-Installer.ps1 -Version $v -UpdateSource 'https://github.com/${{ github.repository }}' -OutputDir installer -CertificateThumbprint '${{ steps.sign.outputs.thumbprint }}'
+          $suffix = if ('${{ steps.sign.outputs.signed }}' -eq 'true') { '' } else { '-UNSIGNED' }
+          $msi = "PlugForge-$v-win-x64$suffix.msi"
+          Move-Item (Get-ChildItem installer -Filter *.msi | Select-Object -First 1).FullName $msi
+          "$((Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant())  $msi" | Set-Content -Encoding ascii "$msi.sha256"
+          $package = "installer/PlugForge.App-$v-win-x64-full.nupkg"
+          $feed = 'installer/releases.win-x64.json'
+          foreach ($f in $package, $feed) { if (-not (Test-Path $f)) { throw "$f was not built: installed copies could not update to this release" } }
+          "assets=$($msi, "$msi.sha256", $package, $feed -join ',')" >> $env:GITHUB_OUTPUT
 
       # A real, filled-in winget manifest for this release (x64 + arm64 zips and their hashes): submit it with `wingetcreate submit`
       # or a PR to microsoft/winget-pkgs. docs/winget/PlugForge.yaml remains the annotated template.
@@ -175,6 +194,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $assets = '${{ steps.pack.outputs.assets }}'.Split(',') + '${{ steps.winget.outputs.asset }}'
+          $assets = '${{ steps.pack.outputs.assets }}'.Split(',') + '${{ steps.installer.outputs.assets }}'.Split(',') + '${{ steps.winget.outputs.asset }}'
           $notes = if ('${{ steps.sign.outputs.signed }}' -eq 'true') { 'Binaries and scripts are Authenticode-signed.' } else { 'NOTE: this build is not Authenticode-signed. Verify the SHA-256 files.' }
-          gh release create "${{ github.ref_name }}" @assets --title "PlugForge ${{ steps.version.outputs.version }}" --generate-notes --notes "$notes"
+          $pre = if ('${{ steps.version.outputs.version }}'.Contains('-')) { @('--prerelease') } else { @() }
+          gh release create "${{ github.ref_name }}" @assets @pre --title "PlugForge ${{ steps.version.outputs.version }}" --generate-notes --notes "$notes"

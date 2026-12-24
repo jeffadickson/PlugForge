@@ -157,7 +157,7 @@ directory first.
   code 52); WinUSB and usbser are unaffected.
 * Windows binds a driver per hardware id: installs and restores that would hit several identical devices are refused unless you pass
   `--all-matching`. A per-instance install is not implemented.
-* No MSI/MSIX package yet; use the zip + `Install-PlugForge.ps1`, or the winget template in `docs\winget`.
+* The `.msi` is x64 only; on ARM64 use the zip + `Install-PlugForge.ps1`.
 
 ## Event forwarding, retention and fleet detection
 
@@ -189,6 +189,25 @@ pnputil /add-driver DIR\oemNN\*.inf /install
 ```
 Without the certificate in Root, Windows rejects the package with `CERT_E_UNTRUSTEDROOT` (0x800B0109). Certificates made by PlugForge/libwdi are
 untimestamped: when one expires, re-run `plugforge install` (a fresh package gets a fresh certificate); packages already installed keep working.
+
+## The installer (.msi) and self-update
+
+Each release also has `PlugForge-<version>-win-x64.msi` (GUI + CLI). It is separate from the script install above; use one or the other on a machine.
+
+| | `Install-PlugForge.ps1` (zip) | `.msi` |
+|---|---|---|
+| Folder | `%ProgramFiles%\PlugForge` | `%ProgramFiles%\PlugForge.App` (programs in `current\`) |
+| Contents | CLI, scripts, docs (x64 and ARM64) | GUI + CLI (x64) |
+| Hardening, policy, PATH, runner | done by the script | not done: run `plugforge harden --yes`, deploy the policy yourself |
+| Updates | run the script with the new package | `plugforge update --yes`, *Tools > Check for updates*, or the new `.msi` |
+
+- **Silent install / removal:** `msiexec /i PlugForge-<version>-win-x64.msi /qn` and `msiexec /x ... /qn`. Detection: `Detect-PlugForge.ps1 -InstallDir "$env:ProgramFiles\PlugForge.App\current"`.
+- **Central rollout:** set `"allowSelfUpdate": false` in the machine policy, so only your management tool changes the version.
+- **How an update runs:** the elevated process downloads the package into `%ProgramFiles%\PlugForge.App\packages`, checks its size and SHA-256 and starts `Update.exe`,
+  which waits for PlugForge to close and swaps the `current` folder (putting the old one back if that fails). It is refused while another PlugForge runs.
+  The command itself returns before the swap; a script that captures its output gets it when the swap is done.
+  The audit log records `update` as started, failed or handed-over; Velopack's own log is in `%LocalAppData%\velopack`.
+- **The repository must be public.** Installed copies ask GitHub anonymously; the address is built in by the release workflow (`PlugForgeUpdateSource`).
 
 ## Upgrade and rollback
 

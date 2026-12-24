@@ -554,13 +554,17 @@ public sealed partial class MainViewModel : ObservableObject
     private void ShowAllDevices() => ListAll = true;
 
     [RelayCommand]
-    private void RelaunchAsAdmin()
+    private void RelaunchAsAdmin() => Relaunch();
+
+    /// <summary>Starts an elevated window that takes over from this one.</summary>
+    private void Relaunch(params string[] extraArguments)
     {
         const int cancelledByUser = 1223;      // ERROR_CANCELLED: "No" in the UAC prompt
         if (Environment.ProcessPath is not { } exe) { StatusText = "Could not restart: the program's own path is unknown."; return; }
         var psi = new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" };
         if (ListAll) psi.ArgumentList.Add("--list-all");
         if (AdvancedMode) psi.ArgumentList.Add("--advanced");
+        foreach (string a in extraArguments) psi.ArgumentList.Add(a);
         if (Attempt.Do(() => Process.Start(psi)?.Dispose()).TryGetError(out WdiFailure? notStarted))
         {
             bool cancelled = notStarted.Cause is System.ComponentModel.Win32Exception { NativeErrorCode: cancelledByUser };

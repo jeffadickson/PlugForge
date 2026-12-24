@@ -12,6 +12,11 @@
     <Description>Port of libwdi (the library behind Zadig) to .NET: USB device enumeration, driver INF/CAT generation, self-signing and installation.</Description>
   </PropertyGroup>
 
+  <!-- Where `plugforge update` looks: the release workflow passes its own repository (https://github.com/OWNER/REPO); a folder works for tests. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="PlugForgeUpdateSource" Value="$(PlugForgeUpdateSource)" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\external\RailwayForge\src\RailwayForge\RailwayForge.csproj" />
   </ItemGroup>
@@ -24,6 +29,7 @@
     <PackageReference Include="SharpCompress" Version="0.50.8" />
     <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.14" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
 </Project>

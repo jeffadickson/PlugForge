@@ -59,6 +59,7 @@ public static class JsonCommands
         ["policy"] = [],
         ["tree"] = [],
         ["check-updates"] = [],
+        ["update"] = [],
         ["help"] = [],
         ["harden"] = [],
         ["cert-list"] = [],
@@ -126,6 +127,7 @@ public static class JsonCommands
         ("audit-verify", "Verify the audit log hash chain", "file?"),
         ("status", "Fleet compliance snapshot: trusted policy, hardened data folder, intact audit chain, runner and certificates (fails when non-compliant)", ""),
         ("check-updates", "Check upstream Zadig for a newer release", ""),
+        ("update", "Look for a newer PlugForge; with confirm=true also install it (installing: humans only)", "confirm?"),
         ("policy", "Show the guardrail policy in force and where it came from", ""),
         ("help", "List the commands", ""),
     ];
@@ -241,6 +243,8 @@ public static class JsonCommands
         {
             if (HumanOnly.Contains(name))
                 return Failure(name, WdiError.PolicyDenied, $"'{name}' widens machine trust and is not available to agents; run it from a terminal");
+            if (InstallsUpdate(name, args))
+                return Failure(name, WdiError.PolicyDenied, "Installing an update is not available to agents; run `plugforge update --yes` from a terminal");
             if (agentMode) foreach (string key in HumanOnlyArguments)
                 if (args.ContainsKey(key))
                     return Failure(name, WdiError.PolicyDenied, $"Argument '{key}' is not available to agents");
@@ -278,6 +282,7 @@ public static class JsonCommands
             "export" => PlugForgeOperations.Export(Str(args, "format") ?? "json", Str(args, "out"), Bool(args, "all"), logger),
             "inf" => PlugForgeOperations.Inf(req, logger),
             "check-updates" => PlugForgeOperations.CheckUpdates(logger),
+            "update" => PlugForgeOperations.Update(install: InstallsUpdate(name, args), logger),
             "prepare" or "extract" => PlugForgeOperations.Prepare(req, logger),
             "install" => PlugForgeOperations.Install(req, InstallMode.Install, logger),
             "replace" => PlugForgeOperations.Install(req, InstallMode.Replace, logger),
@@ -296,6 +301,9 @@ public static class JsonCommands
         };
         return new CommandOutcome(name, r.Success, r.Success ? null : r.Error.ToString(), r.ErrorCode, r.Message, r.JsonData, r.Count);
     }
+
+    /// <summary><c>update</c> only looks, unless it is confirmed.</summary>
+    private static bool InstallsUpdate(string command, JsonObject args) => command == "update" && Bool(args, "confirm") && !Bool(args, "dryRun");
 
     // ---- argument handling --------------------------------------------------------------------------------------------
     private static string Canon(string key) => key.Replace("-", "").Replace("_", "").ToLowerInvariant();

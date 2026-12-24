@@ -46,7 +46,8 @@ Every Zadig function is one command (CLI, `run` JSON, MCP tool and TUI key all u
 | Lock down policy + audit directory | `harden --yes` | `harden` (humans only) | – | – |
 | Presets / zadig.ini | `--preset FILE`, `--ini FILE` | `preset` | – | – |
 | WCID detection | shown in `list`, `tree`, `export` | `wcid` field | `wcid` field | tree |
-| Update check | `check-updates` | `check-updates` | `check_updates` | – |
+| Update PlugForge itself (installer copies) | `update [--yes]` | `update` (looks; installing: humans only) | `check_plugforge_update` (looks only) | – |
+| Check for a new Zadig release | `check-updates` | `check-updates` | `check_updates` | – |
 | Guardrail policy | `policy` | `policy` | `get_policy` | policy line |
 | JSON commands | `run FILE\|-\|-c JSON` | – | `run_commands` | – |
 | Fleet compliance (exit 0 / 21) | `status [--expect-version V --expect-policy-sha256 H --expect-signer T]` | `status` | – | – |
@@ -302,7 +303,8 @@ closed. See [`docs/policy.sample.json`](docs/policy.sample.json) and [`docs/poli
   "allowDeviceRemoval": false,           // remove-device
   "allowDriverPackageRemoval": true,     // driver-remove, restore
   "allowRemoveAnyDriverPackage": false,  // false = only packages PlugForge/libwdi generated
-  "allowNetwork": true,                  // check-updates (one anonymous request to api.github.com)
+  "allowNetwork": true,                  // check-updates and update (anonymous requests to GitHub)
+  "allowSelfUpdate": true,               // `update --yes` may replace PlugForge with a newer release
   "maxMutationsPerBatch": 1,
   "protectedServices": ["HidUsb", "kbdhid", "usbhub3"]   // replaces the default list
 }
@@ -324,6 +326,24 @@ file at any console level. The installer also tails `setupapi.dev.log` during in
 * Added beyond Zadig: restore-default, device enable/disable/restart, driver-store list/remove, USB tree, export, INF wizard, presets/`zadig.ini`, update check, serial/location selection, certificate and audit tooling. Not ported: the update *installer* and the Zadig licence/about dialogs.
 * The no-UAC runner runs as the installing user, or as SYSTEM for an explicit `--allow-user` list (`elevated setup --system`); see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 * Windows binds drivers per hardware id: an install/restore that would hit several identical devices needs `--all-matching`; `--serial` / `--location` / `--device` select one device for read-only and per-device commands. A per-instance install is not implemented.
+
+## Installing and updating
+
+The `.msi` on the releases page installs the GUI and the command line for all users in `%ProgramFiles%\PlugForge.App` (x64). It does not change
+the PATH: the command line is `%ProgramFiles%\PlugForge.App\current\plugforge.exe`.
+
+```powershell
+plugforge update            # is there a newer version?
+plugforge update --yes      # download, verify and install it (elevated prompt)
+```
+In the GUI: *Tools > Check for updates*. PlugForge closes, the updater replaces it, and the old version is put back if that fails. PlugForge never
+looks for updates or installs them on its own.
+
+* The download comes over HTTPS from this project's GitHub releases and must match the size and SHA-256 in the release feed. That feed is in the same
+  release, so this protects against a damaged download, not against someone who can publish releases.
+* A copy in Program Files is only updated by an elevated process, so the download stays in a folder only administrators can change.
+* Agents and the no-UAC runner can look for an update but not install one. `allowSelfUpdate: false` in the policy turns installing off for everyone.
+* A copy from the release zip does not update itself: use `scripts/Install-PlugForge.ps1`.
 
 ## Deployment
 

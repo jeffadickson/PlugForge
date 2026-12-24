@@ -97,7 +97,12 @@
     "allowNetwork": {
       "type": "boolean",
       "default": true,
-      "description": "Allow check-updates (one anonymous request to api.github.com)."
+      "description": "Allow check-updates and update (anonymous requests to GitHub)."
+    },
+    "allowSelfUpdate": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow `update --yes` to replace PlugForge with a newer release."
     },
     "maxMutationsPerBatch": {
       "type": "integer",

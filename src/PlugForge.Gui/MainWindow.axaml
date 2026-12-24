@@ -60,6 +60,7 @@
             <MenuItem Header="Load zadig.ini..." Command="{Binding LoadIniCommand}" />
             <Separator />
             <MenuItem Header="Check for updates" Command="{Binding CheckUpdatesCommand}" />
+            <MenuItem Header="Check for a new Zadig release" Command="{Binding CheckZadigCommand}" />
           </MenuFlyout>
         </Button.Flyout>
       </Button>

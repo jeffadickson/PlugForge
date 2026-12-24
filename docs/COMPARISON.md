@@ -33,7 +33,7 @@ The one real difference is the co-installers. It makes PlugForge's package small
 | Edit device name / interface GUID / VID, PID, MI | device name in the GUI (advanced mode); GUID, VID, PID and MI only through a preset file | yes, directly: `--name`, `--guid`, `-v/-p/-i`, or a preset |
 | Override manufacturer and hardware id written to the INF | library options only (`vendor_name`, `hardware_id`), no GUI control | yes (`--manufacturer`, `--hardware-id`; the hardware id may only refine the target's own id) |
 | Preset files (`zadig_preset.cfg`) and `zadig.ini` | yes | yes, compatible |
-| Update check | yes | yes (`check-updates`) |
+| Update check | yes | yes (`update`; `check-updates` looks for a new Zadig) |
 | **Bundled libusb0 / libusbK binaries** | **yes, embedded in the exe** | **no**: pass a pack (`--driver-pack`), import a downloaded `.zip`/`.7z` with `pack-import` (hash required), check it with `pack-verify` |
 | Windows 7 / 8.1 | yes | no (.NET 10, Windows 10+) |
 | ARM64 | yes | CLI native; GUI is x64-only (libusbK has no ARM64 driver; the libusb-win32 filter does) |
